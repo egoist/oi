@@ -34,3 +34,5 @@ oi mcp prompt <server> <name> [arg=value ...]
 ```
 
 MCP prompts are also available as `/mcp__server__prompt` in the UI.
+
+ACP clients can add servers of their own with `mcpServers` (see [Integrations](integrations.md)).

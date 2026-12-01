@@ -30,6 +30,10 @@
 //! without `subagents`, a sub-agent's approvals are asked on its root session
 //! and its other updates are not sent.
 //!
+//! MCP servers in session/new and session/resume (`mcpServers`, stdio and
+//! http) join the plane's MCP pool for the rest of the process, beside the
+//! mcp.json servers, so every session on the connection can use them.
+//!
 //! Methods: initialize, session/new, session/list, session/resume,
 //! session/close, session/prompt, session/cancel, session/set_config_option,
 //! (v1) authenticate, session/load, session/set_mode, plus `_oi/*` extensions
@@ -383,13 +387,14 @@ fn handleMethod(r: *Rpc, a: Allocator, q: Request, method: Method, params: json.
             r.version = protocol_version;
             r.notices = true;
             r.subagents = true;
-            q.reply("{{\"protocolVersion\":{d},\"info\":{{\"name\":\"oi\",\"title\":\"oi\",\"version\":{f}}},\"capabilities\":{{\"session\":{{\"prompt\":{{\"embeddedContext\":{{}},\"image\":{{}}}}}}}}}}", .{ protocol_version, json.fmtString(version) });
+            q.reply("{{\"protocolVersion\":{d},\"info\":{{\"name\":\"oi\",\"title\":\"oi\",\"version\":{f}}},\"capabilities\":{{\"session\":{{\"prompt\":{{\"embeddedContext\":{{}},\"image\":{{}}}},\"mcp\":{{\"stdio\":{{}},\"http\":{{}}}}}}}}}}", .{ protocol_version, json.fmtString(version) });
         },
         // v1: no auth methods are advertised; nothing to do
         .authenticate => q.reply("{{}}", .{}),
         .@"session/new" => {
             const cwd = json.strOr(params, "cwd", k.cfg.cwd);
             if (!std.fs.path.isAbsolute(cwd)) return q.fail(Code.invalid_params, "cwd must be an absolute path");
+            if (try addMcpServers(r, a, params)) |msg| return q.fail(Code.invalid_params, msg);
             const sid = k.store.createSession(a, cwd, .{}) catch return q.fail(Code.internal, k.store.errmsg());
             const s = try activate(r, sid, cwd, k.model);
             if (r.v1()) {
@@ -581,6 +586,10 @@ fn openSession(r: *Rpc, a: Allocator, q: Request, params: json.Value) Allocator.
         q.fail(Code.invalid_params, "a sub-agent session cannot be resumed");
         return null;
     }
+    if (try addMcpServers(r, a, params)) |msg| {
+        q.fail(Code.invalid_params, msg);
+        return null;
+    }
     // a resumed session continues on its last model
     var model = k.model;
     const last = k.sessionLastModel(a, info.id);
@@ -593,6 +602,17 @@ fn openSession(r: *Rpc, a: Allocator, q: Request, params: json.Value) Allocator.
 
 fn notFound(q: Request, sid: []const u8) void {
     q.failData(Code.resource_not_found, "unknown or inactive session", "{{\"sessionId\":{f}}}", .{json.fmtString(sid)});
+}
+
+/// Adds the request's `mcpServers` (session/new, session/resume) to the
+/// MCP pool. Returns why they were rejected (invalid params).
+fn addMcpServers(r: *Rpc, a: Allocator, params: json.Value) Allocator.Error!?[]const u8 {
+    const list = json.get(params, "mcpServers") orelse return null;
+    if (list == .null) return null;
+    if (list != .array) return "mcpServers must be an array";
+    if (list.array.items.len == 0) return null;
+    const p = plane.of(r.k) orelse return "MCP servers are not available";
+    return p.mcp.addAcpServers(r.k, a, list.array.items);
 }
 
 fn activate(r: *Rpc, sid: []const u8, cwd: []const u8, model: catalog.Model) Allocator.Error!*Sess {

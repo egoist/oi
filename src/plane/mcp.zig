@@ -86,6 +86,10 @@ pub const Server = struct {
     headers: []const EnvRef = &.{},
     oauth: OAuthConfig = .{},
     description: []const u8 = "",
+    /// Added by an ACP client (session/new, session/resume): its env and
+    /// headers are literals the client owns, and it never loads OAuth
+    /// tokens stored under its name.
+    acp: bool = false,
 
     /// Held by the worker job talking to the server.
     mu: Io.Mutex = .init,
@@ -222,6 +226,51 @@ pub const Supervisor = struct {
             }
         }
         try sup.servers.append(a, s);
+        return null;
+    }
+
+    /// Adds the `mcpServers` of an ACP session/new or session/resume
+    /// request. They join the pool for the rest of the process, next to the
+    /// mcp.json servers; a server this connection already added with the
+    /// same definition is reused. The client owns the env and header
+    /// values, so plaintext credentials are accepted and every value is
+    /// redacted like a resolved ref. The whole list is checked before any
+    /// server is added. Returns why it was rejected (main thread).
+    pub fn addAcpServers(sup: *Supervisor, k: *Kernel, a: Allocator, list: []const json.Value) Allocator.Error!?[]const u8 {
+        const parsed = try a.alloc(Server, list.len);
+        for (list, parsed, 0..) |sv, *s, i| {
+            if (try parseAcpServer(a, sv, s)) |msg| return msg;
+            for (parsed[0..i]) |*prev| {
+                if (std.mem.eql(u8, prev.name, s.name)) return try std.fmt.allocPrint(a, "MCP server name \"{s}\" is used twice", .{s.name});
+            }
+            const old = sup.server(s.name) orelse continue;
+            if (!old.acp) return try std.fmt.allocPrint(a, "MCP server name \"{s}\" is taken by a server in mcp.json", .{s.name});
+            if (!sameAcpServer(old, s)) return try std.fmt.allocPrint(a, "MCP server \"{s}\" was added on this connection with a different definition", .{s.name});
+        }
+        const ka = k.arena.allocator();
+        for (parsed) |*s| {
+            if (sup.server(s.name) != null) continue;
+            const added = try ka.create(Server);
+            added.* = .{
+                .name = try ka.dupe(u8, s.name),
+                .transport = s.transport,
+                .command = try ka.dupe(u8, s.command),
+                .args = try dupeStrings(ka, s.args),
+                .env = try dupeRefs(ka, s.env),
+                .url = try ka.dupe(u8, s.url),
+                .headers = try dupeRefs(ka, s.headers),
+                .acp = true,
+            };
+            for (added.env) |e| k.secrets.add(ka, k.io, e.name, e.literal);
+            for (added.headers) |h| {
+                k.secrets.add(ka, k.io, h.name, h.literal);
+                // "Bearer <token>": the token alone is the credential too
+                if (looksLikeAuthValue(h.literal)) k.secrets.add(ka, k.io, h.name, util.trimSpace(h.literal[std.mem.findScalar(u8, h.literal, ' ').? + 1 ..]));
+            }
+            // a catalog cached under this name may be another server's
+            k.store.catalogPut(added.name, &.{}) catch {};
+            try sup.servers.append(ka, added);
+        }
         return null;
     }
 
@@ -455,6 +504,101 @@ fn parseRefs(a: Allocator, v: ?json.Value, what: []const u8, out: *std.ArrayList
         try out.append(a, ref);
     }
     return null;
+}
+
+/// Parses one ACP McpServer (v2): {"type": "stdio", "name", "command",
+/// "args", "env": [{"name", "value"}]} or {"type": "http", "name", "url",
+/// "headers": [{"name", "value"}]}. Strings are borrowed from `sv`. Returns
+/// why it was rejected.
+fn parseAcpServer(a: Allocator, sv: json.Value, s: *Server) Allocator.Error!?[]const u8 {
+    if (sv != .object) return "each MCP server must be an object";
+    const label = json.str(sv, "name");
+    if (label.len == 0) return "an MCP server needs a name";
+    s.* = .{ .name = try acpServerName(a, label), .acp = true };
+    const kind = json.str(sv, "type");
+    if (std.mem.eql(u8, kind, "stdio")) {
+        const command = json.str(sv, "command");
+        if (!std.fs.path.isAbsolute(command)) return try std.fmt.allocPrint(a, "MCP server {s}: command must be an absolute path", .{label});
+        var args: std.ArrayList([]const u8) = .empty;
+        for (json.arr(sv, "args")) |x| {
+            const arg = json.asStr(x) orelse return try std.fmt.allocPrint(a, "MCP server {s}: args must be strings", .{label});
+            try args.append(a, arg);
+        }
+        var env: std.ArrayList(EnvRef) = .empty;
+        if (try parseAcpPairs(a, json.get(sv, "env"), "env", label, &env)) |msg| return msg;
+        s.command = command;
+        s.args = args.items;
+        s.env = env.items;
+    } else if (std.mem.eql(u8, kind, "http")) {
+        const url = json.str(sv, "url");
+        if (!std.ascii.startsWithIgnoreCase(url, "https://") and !std.ascii.startsWithIgnoreCase(url, "http://")) return try std.fmt.allocPrint(a, "MCP server {s}: url must be an http(s) URL", .{label});
+        if (std.ascii.startsWithIgnoreCase(url, "http://") and !isLoopbackUrl(url)) return try std.fmt.allocPrint(a, "MCP server {s}: remote MCP servers must use https (plain http is allowed for localhost only)", .{label});
+        var headers: std.ArrayList(EnvRef) = .empty;
+        if (try parseAcpPairs(a, json.get(sv, "headers"), "headers", label, &headers)) |msg| return msg;
+        s.transport = .http;
+        s.url = url;
+        s.headers = headers.items;
+    } else if (kind.len == 0) {
+        return try std.fmt.allocPrint(a, "MCP server {s}: type is required (stdio or http)", .{label});
+    } else {
+        return try std.fmt.allocPrint(a, "MCP server {s}: transport \"{s}\" is not supported (stdio or http)", .{ label, kind });
+    }
+    return null;
+}
+
+/// ACP's [{"name", "value"}] env / headers as literal refs. Returns why
+/// they were rejected.
+fn parseAcpPairs(a: Allocator, v: ?json.Value, what: []const u8, label: []const u8, out: *std.ArrayList(EnvRef)) Allocator.Error!?[]const u8 {
+    const list = v orelse return null;
+    if (list == .null) return null;
+    if (list != .array) return try std.fmt.allocPrint(a, "MCP server {s}: {s} must be an array of {{\"name\", \"value\"}}", .{ label, what });
+    for (list.array.items) |e| {
+        const name = json.str(e, "name");
+        const value = json.get(e, "value") orelse .null;
+        if (name.len == 0 or value != .string) return try std.fmt.allocPrint(a, "MCP server {s}: {s} entries need a name and a string value", .{ label, what });
+        try out.append(a, .{ .name = name, .literal = value.string });
+    }
+    return null;
+}
+
+/// An ACP server name as an oi server name: bytes outside [A-Za-z0-9-]
+/// become "-" ("web tools" -> "web-tools").
+fn acpServerName(a: Allocator, label: []const u8) Allocator.Error![]const u8 {
+    const name = try a.dupe(u8, label);
+    for (name) |*ch| {
+        if (!(std.ascii.isAlphanumeric(ch.*) or ch.* == '-')) ch.* = '-';
+    }
+    return name;
+}
+
+fn sameAcpServer(x: *const Server, y: *const Server) bool {
+    return x.transport == y.transport and std.mem.eql(u8, x.command, y.command) and std.mem.eql(u8, x.url, y.url) and
+        sameStrings(x.args, y.args) and sameRefs(x.env, y.env) and sameRefs(x.headers, y.headers);
+}
+
+fn sameStrings(x: []const []const u8, y: []const []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (!std.mem.eql(u8, p, q)) return false;
+    return true;
+}
+
+fn sameRefs(x: []const EnvRef, y: []const EnvRef) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (!std.mem.eql(u8, p.name, q.name) or !std.mem.eql(u8, p.literal, q.literal)) return false;
+    return true;
+}
+
+fn dupeStrings(a: Allocator, xs: []const []const u8) Allocator.Error![]const []const u8 {
+    const out = try a.alloc([]const u8, xs.len);
+    for (xs, out) |x, *o| o.* = try a.dupe(u8, x);
+    return out;
+}
+
+/// Copies literal refs (ACP servers have no env / keychain refs).
+fn dupeRefs(a: Allocator, refs: []const EnvRef) Allocator.Error![]const EnvRef {
+    const out = try a.alloc(EnvRef, refs.len);
+    for (refs, out) |r, *o| o.* = .{ .name = try a.dupe(u8, r.name), .literal = try a.dupe(u8, r.literal) };
+    return out;
 }
 
 /// "Bearer …" / "Basic …" values are credentials whatever the header name.
@@ -1097,7 +1241,9 @@ fn startHttp(s: *Server, k: *Kernel, a: Allocator) ?[]const u8 {
             headers.append(ca, .{ .name = h.name, .value = v }) catch return "out of memory";
         }
         s.http_headers = headers.items;
-        if (oauth.load(ca, k.io, s.name)) |t| {
+        // an ACP client's server brings its own credentials
+        const stored = if (s.acp) null else oauth.load(ca, k.io, s.name);
+        if (stored) |t| {
             s.tokens = t;
             trackTokens(s, k);
             if (t.expired(oauth.nowS(k.io)) and t.refresh_token.len > 0) _ = refreshTokens(s, k);
@@ -1534,6 +1680,58 @@ test "http server config" {
     try std.testing.expect(isLoopbackUrl("http://127.0.0.1:8080"));
     try std.testing.expect(!isLoopbackUrl("http://127.example.com/mcp"));
     try std.testing.expect(!isLoopbackUrl("http://example.com/mcp"));
+}
+
+test "acp server config" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { cfg: []const u8, err: ?[]const u8 }{
+        .{ .cfg = "{\"type\":\"stdio\",\"name\":\"workspace tools\",\"command\":\"/usr/bin/mcp\",\"args\":[\"--stdio\"],\"env\":[{\"name\":\"API_KEY\",\"value\":\"sk-abcdefghijklmnop0123\"}]}", .err = null },
+        .{ .cfg = "{\"type\":\"http\",\"name\":\"api\",\"url\":\"https://api.example.com/mcp\",\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer abc\"}]}", .err = null },
+        .{ .cfg = "{\"type\":\"http\",\"name\":\"local\",\"url\":\"http://127.0.0.1:9/mcp\"}", .err = null },
+        .{ .cfg = "{\"type\":\"stdio\",\"name\":\"rel\",\"command\":\"mcp-server\"}", .err = "absolute path" },
+        .{ .cfg = "{\"type\":\"sse\",\"name\":\"old\",\"url\":\"https://x.test/sse\"}", .err = "not supported" },
+        .{ .cfg = "{\"type\":\"_custom\",\"name\":\"x\"}", .err = "not supported" },
+        .{ .cfg = "{\"name\":\"untyped\",\"command\":\"/usr/bin/mcp\"}", .err = "type is required" },
+        .{ .cfg = "{\"type\":\"stdio\",\"command\":\"/usr/bin/mcp\"}", .err = "needs a name" },
+        .{ .cfg = "{\"type\":\"http\",\"name\":\"plain\",\"url\":\"http://mcp.example.com/mcp\"}", .err = "must use https" },
+        .{ .cfg = "{\"type\":\"http\",\"name\":\"h\",\"url\":\"https://x.test/mcp\",\"headers\":{\"A\":\"b\"}}", .err = "must be an array" },
+        .{ .cfg = "{\"type\":\"stdio\",\"name\":\"e\",\"command\":\"/usr/bin/mcp\",\"env\":[{\"name\":\"A\"}]}", .err = "string value" },
+        .{ .cfg = "[]", .err = "must be an object" },
+    };
+    for (cases, 0..) |c, i| {
+        var s: Server = undefined;
+        const got = try parseAcpServer(a, try json.parse(a, c.cfg), &s);
+        if (c.err) |want| {
+            const m = got orelse {
+                std.debug.print("case {d} accepted: {s}\n", .{ i, c.cfg });
+                return error.TestUnexpectedResult;
+            };
+            if (std.mem.find(u8, m, want) == null) {
+                std.debug.print("case {d}: {s}\n", .{ i, m });
+                return error.TestUnexpectedResult;
+            }
+        } else if (got) |m| {
+            std.debug.print("case {d} rejected: {s}\n", .{ i, m });
+            return error.TestUnexpectedResult;
+        }
+    }
+    var stdio: Server = undefined;
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &stdio)) == null);
+    try std.testing.expectEqualStrings("workspace-tools", stdio.name);
+    try std.testing.expect(stdio.acp);
+    try std.testing.expectEqualStrings("sk-abcdefghijklmnop0123", stdio.env[0].literal);
+    var again: Server = undefined;
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &again)) == null);
+    try std.testing.expect(sameAcpServer(&stdio, &again));
+    again.args = &.{};
+    try std.testing.expect(!sameAcpServer(&stdio, &again));
+    var http: Server = undefined;
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[1].cfg), &http)) == null);
+    try std.testing.expectEqual(Transport.http, http.transport);
+    try std.testing.expectEqualStrings("Bearer abc", http.headers[0].literal);
+    try std.testing.expect(!sameAcpServer(&stdio, &http));
 }
 
 test "content envelope" {

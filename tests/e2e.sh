@@ -547,6 +547,18 @@ check "a child session refuses prompts" 'grep -q "prompt to child: -32602" <<<"$
 check "resume with replay, unknown session -32002" 'grep -q "replayed: \[.user_message., .agent_message., .tool_call_update.\] complete: True" <<<"$out" && grep -q "resume unknown: -32002" <<<"$out" && grep -q "list: True" <<<"$out"' "$out"
 check "config options switch and validate" 'grep -q "set model: openai/gpt-6.2-sol" <<<"$out" && grep -q "set model bad: -32602" <<<"$out" && grep -q "unknown method error: -32601" <<<"$out"' "$out"
 
+W="$T/w4m"; mkdir -p "$W"
+mock s5m <<'EOF'
+{"tools":[{"name":"mcp__echo__echo","input":{"msg":"hi-acp"}},{"name":"mcp__echo__whoami","input":{}},{"name":"mcp__web-tools__whoami","input":{}}]}
+{"text":"Done."}
+EOF
+out=$(OI_MOCK_SCRIPT="$T/s5m.jsonl" OI_MOCK_RECORD="$T/s5m.rec" timeout 30 python3 "$ROOT/tests/acp_mcp.py" "$OI" "$W" "$ROOT" "$T/s5m.rec" 2>&1)
+check "initialize advertises stdio and http MCP servers" 'grep -q "mcp capability: {.stdio.: {}, .http.: {}}" <<<"$out"' "$out"
+check "mcpServers: stdio and http tools run, credentials redacted" 'grep -q "echo: hi-acp" <<<"$out" && grep -q "stdio env redacted: True" <<<"$out" && grep -q "http header redacted: True" <<<"$out"' "$out"
+check "mcpServers credentials stay out of updates and model context" 'grep -q "secrets leaked: False" <<<"$out"' "$out"
+check "mcpServers reused by a second session and a resume" 'grep -q "second session: True | resume: True" <<<"$out"' "$out"
+check "bad mcpServers rejected with -32602" 'grep -q "rejected: \[-32602, -32602, -32602, -32602, -32602\]" <<<"$out"' "$out"
+
 section "M3 · ACP v1 over stdio"
 W="$T/w4v1"; mkdir -p "$W"
 # the slow step carries a tool call: the cancel is seen before it runs

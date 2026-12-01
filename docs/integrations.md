@@ -10,6 +10,7 @@ oi can be driven by other programs in three ways, and from a browser with the we
 - **Extensions:** `_oi/tree`, `_oi/rewind`, `_oi/models`, `_oi/checkpoint/export` and `_oi/checkpoint/import`.
 - **Prompts** accept text, images and resources. Slash commands are advertised as `availableCommands`.
 - **Approvals** arrive as `session/request_permission`, with the diff for file changes.
+- **MCP servers** in `session/new` and `session/resume` (`mcpServers`, `stdio` and `http`) join the MCP pool for the rest of the process, beside the `mcp.json` servers, so every session on the connection can use them. Their `env` and `headers` values are redacted like any credential. A name is made of `[A-Za-z0-9-]` (other characters become `-`); one already taken by `mcp.json`, or by a different server added on the connection, is refused with `-32602`.
 - **Sub-agents** are ACP child sessions, announced with `subagent_update`. A child only accepts `session/cancel`.
 - **Titles** arrive as `session_info_update`: the first line of the first message right away, then a short title written by a small model (see `titles` in [Configuration](configuration.md)).
 
