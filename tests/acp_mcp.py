@@ -2,7 +2,8 @@
 """Drives `oi rpc` with MCP servers from the client (ACP mcpServers): the
 capability, a stdio and an HTTP server whose credentials stay out of the
 updates and the model context, reuse by a second session and a resume, and
-the -32602 rejections."""
+the -32602 rejections. Then the same over ACP v1 (untyped stdio servers,
+session/load)."""
 import json, os, socket, subprocess, sys, time
 
 oi, cwd, root, record = sys.argv[1:5]
@@ -76,5 +77,22 @@ bad = [
     [dict(echo, args=["-I", "elsewhere.py"])],
 ]
 print("rejected:", [call("session/new", {"cwd": cwd, "mcpServers": b}).get("error", {}).get("code") for b in bad])
+p.stdin.close(); p.wait(timeout=10)
+
+# ACP v1: stdio servers have no type; the prompt answers when the turn ends
+p = subprocess.Popen([oi, "rpc"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+raw, updates = [], []
+r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+print("v1 mcp capability:", r["result"]["agentCapabilities"]["mcpCapabilities"])
+v1echo = {k: v for k, v in echo.items() if k != "type"}
+r = call("session/new", {"cwd": cwd, "mcpServers": [v1echo, web]})
+sid = r["result"]["sessionId"]
+r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "use the tools"}]})
+outputs = [c["content"]["text"] for s, u in updates if s == sid and u["sessionUpdate"] == "tool_call_update"
+           for c in u.get("content") or [] if c.get("type") == "content" and c["content"].get("type") == "text"]
+print("v1 tools:", r["result"]["stopReason"], any("token is [REDACTED:" in o for o in outputs), any("key=[REDACTED:" in o for o in outputs))
+r = call("session/load", {"sessionId": sid, "cwd": cwd, "mcpServers": [v1echo]})
+print("v1 load reuses:", "result" in r, "| v1 sse rejected:", call("session/new", {"cwd": cwd, "mcpServers": [{"type": "sse", "name": "s", "url": "https://x.test/sse", "headers": []}]}).get("error", {}).get("code"))
+print("v1 secrets leaked:", STDIO_TOKEN in "".join(raw) or HTTP_KEY in "".join(raw))
 p.stdin.close(); p.wait(timeout=10)
 http.terminate()

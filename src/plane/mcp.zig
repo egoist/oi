@@ -235,11 +235,13 @@ pub const Supervisor = struct {
     /// same definition is reused. The client owns the env and header
     /// values, so plaintext credentials are accepted and every value is
     /// redacted like a resolved ref. The whole list is checked before any
-    /// server is added. Returns why it was rejected (main thread).
-    pub fn addAcpServers(sup: *Supervisor, k: *Kernel, a: Allocator, list: []const json.Value) Allocator.Error!?[]const u8 {
+    /// server is added. `untyped`: the transport of a server without a
+    /// `type` ("stdio" in ACP v1, "" in v2, where it is required). Returns
+    /// why it was rejected (main thread).
+    pub fn addAcpServers(sup: *Supervisor, k: *Kernel, a: Allocator, list: []const json.Value, untyped: []const u8) Allocator.Error!?[]const u8 {
         const parsed = try a.alloc(Server, list.len);
         for (list, parsed, 0..) |sv, *s, i| {
-            if (try parseAcpServer(a, sv, s)) |msg| return msg;
+            if (try parseAcpServer(a, sv, s, untyped)) |msg| return msg;
             for (parsed[0..i]) |*prev| {
                 if (std.mem.eql(u8, prev.name, s.name)) return try std.fmt.allocPrint(a, "MCP server name \"{s}\" is used twice", .{s.name});
             }
@@ -506,16 +508,17 @@ fn parseRefs(a: Allocator, v: ?json.Value, what: []const u8, out: *std.ArrayList
     return null;
 }
 
-/// Parses one ACP McpServer (v2): {"type": "stdio", "name", "command",
-/// "args", "env": [{"name", "value"}]} or {"type": "http", "name", "url",
-/// "headers": [{"name", "value"}]}. Strings are borrowed from `sv`. Returns
-/// why it was rejected.
-fn parseAcpServer(a: Allocator, sv: json.Value, s: *Server) Allocator.Error!?[]const u8 {
+/// Parses one ACP McpServer: {"type": "stdio", "name", "command", "args",
+/// "env": [{"name", "value"}]} or {"type": "http", "name", "url",
+/// "headers": [{"name", "value"}]}. A server without a `type` is `untyped`
+/// (v1 sends stdio servers that way). Strings are borrowed from `sv`.
+/// Returns why it was rejected.
+fn parseAcpServer(a: Allocator, sv: json.Value, s: *Server, untyped: []const u8) Allocator.Error!?[]const u8 {
     if (sv != .object) return "each MCP server must be an object";
     const label = json.str(sv, "name");
     if (label.len == 0) return "an MCP server needs a name";
     s.* = .{ .name = try acpServerName(a, label), .acp = true };
-    const kind = json.str(sv, "type");
+    const kind = json.strOr(sv, "type", untyped);
     if (std.mem.eql(u8, kind, "stdio")) {
         const command = json.str(sv, "command");
         if (!std.fs.path.isAbsolute(command)) return try std.fmt.allocPrint(a, "MCP server {s}: command must be an absolute path", .{label});
@@ -1702,7 +1705,7 @@ test "acp server config" {
     };
     for (cases, 0..) |c, i| {
         var s: Server = undefined;
-        const got = try parseAcpServer(a, try json.parse(a, c.cfg), &s);
+        const got = try parseAcpServer(a, try json.parse(a, c.cfg), &s, "");
         if (c.err) |want| {
             const m = got orelse {
                 std.debug.print("case {d} accepted: {s}\n", .{ i, c.cfg });
@@ -1718,18 +1721,22 @@ test "acp server config" {
         }
     }
     var stdio: Server = undefined;
-    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &stdio)) == null);
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &stdio, "")) == null);
     try std.testing.expectEqualStrings("workspace-tools", stdio.name);
     try std.testing.expect(stdio.acp);
     try std.testing.expectEqualStrings("sk-abcdefghijklmnop0123", stdio.env[0].literal);
     var again: Server = undefined;
-    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &again)) == null);
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[0].cfg), &again, "")) == null);
     try std.testing.expect(sameAcpServer(&stdio, &again));
     again.args = &.{};
     try std.testing.expect(!sameAcpServer(&stdio, &again));
     var http: Server = undefined;
-    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[1].cfg), &http)) == null);
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[1].cfg), &http, "")) == null);
     try std.testing.expectEqual(Transport.http, http.transport);
+    // ACP v1: a stdio server has no type
+    var v1: Server = undefined;
+    try std.testing.expect((try parseAcpServer(a, try json.parse(a, cases[6].cfg), &v1, "stdio")) == null);
+    try std.testing.expectEqualStrings("/usr/bin/mcp", v1.command);
     try std.testing.expectEqualStrings("Bearer abc", http.headers[0].literal);
     try std.testing.expect(!sameAcpServer(&stdio, &http));
 }

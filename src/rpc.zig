@@ -30,8 +30,8 @@
 //! without `subagents`, a sub-agent's approvals are asked on its root session
 //! and its other updates are not sent.
 //!
-//! MCP servers in session/new and session/resume (`mcpServers`, stdio and
-//! http) join the plane's MCP pool for the rest of the process, beside the
+//! MCP servers in session/new, session/resume and (v1) session/load
+//! (`mcpServers`, stdio and http) join the plane's MCP pool for the rest of the process, beside the
 //! mcp.json servers, so every session on the connection can use them.
 //!
 //! Methods: initialize, session/new, session/list, session/resume,
@@ -382,7 +382,7 @@ fn handleMethod(r: *Rpc, a: Allocator, q: Request, method: Method, params: json.
                 const caps = json.get(params, "clientCapabilities") orelse json.emptyObject();
                 r.notices = json.isObject(json.get(json.get(caps, "session") orelse .null, "notices") orelse .null);
                 r.subagents = json.isObject(json.get(caps, "subagents") orelse .null);
-                return q.reply("{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":true,\"promptCapabilities\":{{\"image\":true,\"audio\":false,\"embeddedContext\":true}},\"mcpCapabilities\":{{\"http\":false,\"sse\":false}},\"sessionCapabilities\":{{\"list\":{{}},\"resume\":{{}},\"close\":{{}}}}}},\"authMethods\":[],\"agentInfo\":{{\"name\":\"oi\",\"title\":\"oi\",\"version\":{f}}}}}", .{json.fmtString(version)});
+                return q.reply("{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":true,\"promptCapabilities\":{{\"image\":true,\"audio\":false,\"embeddedContext\":true}},\"mcpCapabilities\":{{\"http\":true,\"sse\":false}},\"sessionCapabilities\":{{\"list\":{{}},\"resume\":{{}},\"close\":{{}}}}}},\"authMethods\":[],\"agentInfo\":{{\"name\":\"oi\",\"title\":\"oi\",\"version\":{f}}}}}", .{json.fmtString(version)});
             }
             r.version = protocol_version;
             r.notices = true;
@@ -604,15 +604,17 @@ fn notFound(q: Request, sid: []const u8) void {
     q.failData(Code.resource_not_found, "unknown or inactive session", "{{\"sessionId\":{f}}}", .{json.fmtString(sid)});
 }
 
-/// Adds the request's `mcpServers` (session/new, session/resume) to the
-/// MCP pool. Returns why they were rejected (invalid params).
+/// Adds the request's `mcpServers` (session/new, session/resume, v1
+/// session/load) to the MCP pool. Returns why they were rejected (invalid
+/// params).
 fn addMcpServers(r: *Rpc, a: Allocator, params: json.Value) Allocator.Error!?[]const u8 {
     const list = json.get(params, "mcpServers") orelse return null;
     if (list == .null) return null;
     if (list != .array) return "mcpServers must be an array";
     if (list.array.items.len == 0) return null;
     const p = plane.of(r.k) orelse return "MCP servers are not available";
-    return p.mcp.addAcpServers(r.k, a, list.array.items);
+    // v1 stdio servers carry no `type`
+    return p.mcp.addAcpServers(r.k, a, list.array.items, if (r.v1()) "stdio" else "");
 }
 
 fn activate(r: *Rpc, sid: []const u8, cwd: []const u8, model: catalog.Model) Allocator.Error!*Sess {

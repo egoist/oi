@@ -24,7 +24,7 @@ v1 clients get the same sessions, tools and approvals, in v1's shape:
 - **Modes:** the permission modes (`ask`, `auto`, `yolo`, `read-only`) are also session `modes`, kept in step with the `mode` config option.
 - **Approvals:** the tool call is sent as `pending` first, then `session/request_permission` refers to it.
 - **Sub-agents** appear as child sessions only when the client advertises `subagents`. Otherwise their approvals are asked on the root session and their other updates are not sent; the parent's `agent` tool call carries the report. Notices are sent only when the client advertises `session.notices`.
-- **MCP servers** listed in `session/new` or `session/load` are ignored; configure them in oi (see [MCP](mcp.md)).
+- **MCP servers** in `session/new`, `session/load` and `session/resume` are added as above. A stdio server has no `type` in v1; `sse` servers are refused (`mcpCapabilities` advertises `http` only).
 
 ## HTTP (`oi serve`)
 

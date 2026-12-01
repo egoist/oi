@@ -558,6 +558,7 @@ check "mcpServers: stdio and http tools run, credentials redacted" 'grep -q "ech
 check "mcpServers credentials stay out of updates and model context" 'grep -q "secrets leaked: False" <<<"$out"' "$out"
 check "mcpServers reused by a second session and a resume" 'grep -q "second session: True | resume: True" <<<"$out"' "$out"
 check "bad mcpServers rejected with -32602" 'grep -q "rejected: \[-32602, -32602, -32602, -32602, -32602\]" <<<"$out"' "$out"
+check "v1 mcpServers: untyped stdio and http tools run, redacted" 'grep -q "v1 mcp capability: {.http.: True, .sse.: False}" <<<"$out" && grep -q "v1 tools: end_turn True True" <<<"$out" && grep -q "v1 load reuses: True | v1 sse rejected: -32602" <<<"$out" && grep -q "v1 secrets leaked: False" <<<"$out"' "$out"
 
 section "M3 · ACP v1 over stdio"
 W="$T/w4v1"; mkdir -p "$W"
