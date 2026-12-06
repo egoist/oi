@@ -431,6 +431,51 @@ test "completions cache hints" {
     try expectStr("reasoning.encrypted_content", json.asStr(json.arr(v4, "include")[0]).?);
 }
 
+test "opencode session header" {
+    var t: TestKernel = undefined;
+    try t.open();
+    defer t.close();
+    const k = t.k;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const req: llm.Request = .{ .cache_key = "ses_root", .session_id = "ses_leaf", .system = "S", .messages = try json.parse(a,
+        \\[{"role":"user","content":[{"type":"text","text":"hi"}]}]
+    ), .tools = json.emptyArray(a) };
+
+    // every API route on the Go gateway carries it; the conversation's root
+    // session id wins over the calling (sub)agent's own
+    const go = "https://opencode.ai/inference/go";
+    const m: Model = .{ .provider = "opencode", .id = "x", .api = .openai_completions, .base_url = go ++ "/openai/v1" };
+    const bc, const wc = try buildBody(completions, a, k, m, req);
+    _ = bc;
+    try expectStr("ses_root", headerValue(wc, "x-opencode-session"));
+    const mr: Model = .{ .provider = "opencode", .id = "x", .api = .openai_responses, .base_url = go ++ "/openai/v1" };
+    const br, const wr = try buildBody(responses, a, k, mr, req);
+    _ = br;
+    try expectStr("ses_root", headerValue(wr, "x-opencode-session"));
+    const ma: Model = .{ .provider = "opencode", .id = "x", .api = .anthropic_messages, .base_url = go ++ "/anthropic/v1" };
+    const ba, const wa = try buildBody(anthropic, a, k, ma, req);
+    _ = ba;
+    try expectStr("ses_root", headerValue(wa, "x-opencode-session"));
+    const mg: Model = .{ .provider = "opencode", .id = "x", .api = .google_generative, .base_url = go ++ "/google/v1beta" };
+    const bg, const wg = try buildBody(gemini, a, k, mg, req);
+    _ = bg;
+    try expectStr("ses_root", headerValue(wg, "x-opencode-session"));
+
+    // title and review calls carry only the session, and Zen takes it too
+    const titled: llm.Request = .{ .session_id = "ses_title", .system = "S", .messages = req.messages, .tools = json.emptyArray(a) };
+    const zen: Model = .{ .provider = "opencode", .id = "x", .api = .openai_completions, .base_url = "https://opencode.ai/inference/openai/v1" };
+    const bz, const wz = try buildBody(completions, a, k, zen, titled);
+    _ = bz;
+    try expectStr("ses_title", headerValue(wz, "x-opencode-session"));
+
+    // other providers keep their request untouched
+    const bo, const wo = try buildBody(completions, a, k, .{ .provider = "openai", .id = "gpt-x", .api = .openai_completions, .base_url = "https://api.openai.com/v1" }, req);
+    _ = bo;
+    try expectStr("", headerValue(wo, "x-opencode-session"));
+}
+
 test "gemini request shape" {
     var t: TestKernel = undefined;
     try t.open();

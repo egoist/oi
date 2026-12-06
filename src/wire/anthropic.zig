@@ -105,6 +105,7 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
         try w.header(a, "x-api-key", cred.value);
     }
     if (betas.items.len > 0) try w.header(a, "anthropic-beta", try std.mem.join(a, ",", betas.items));
+    try llm.openCodeSessionHeader(a, &w, m, req);
     return w;
 }
 

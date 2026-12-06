@@ -70,6 +70,7 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
     try w.header(a, "accept", "text/event-stream");
     try w.header(a, "authorization", try std.fmt.allocPrint(a, "Bearer {s}", .{cred.value}));
     if (login) |kind| try subscription.addHeaders(&w, a, kind, m.id, cred, util.firstLine(req.cache_key, 64));
+    try llm.openCodeSessionHeader(a, &w, m, req);
     return w;
 }
 

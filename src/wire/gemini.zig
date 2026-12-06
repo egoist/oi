@@ -61,6 +61,7 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
     } else {
         try w.header(a, "x-goog-api-key", cred.value);
     }
+    try llm.openCodeSessionHeader(a, &w, m, req);
     return w;
 }
 

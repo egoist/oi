@@ -272,6 +272,16 @@ pub fn isLocalUrl(url: []const u8) bool {
     return std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost") or std.mem.startsWith(u8, url, "http://[::1]");
 }
 
+/// OpenCode's inference gateway (Zen, and Go under /go) routes a
+/// conversation by `x-opencode-session`, for prompt-cache affinity; Go
+/// rejects requests without it. The root session id names every turn of a
+/// conversation, subagents included.
+pub fn openCodeSessionHeader(a: Allocator, w: *WireRequest, m: catalog.Model, req: Request) Allocator.Error!void {
+    if (std.mem.indexOf(u8, m.base_url, "opencode.ai/inference") == null) return;
+    const session = if (req.cache_key.len > 0) req.cache_key else req.session_id;
+    if (session.len > 0) try w.header(a, "x-opencode-session", session);
+}
+
 /// The output limit for `m`: `requested` (0 = the configured max_tokens),
 /// within the model's own limit.
 pub fn outputLimit(k: *const Kernel, m: catalog.Model, requested: u32) u32 {

@@ -123,6 +123,7 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
     if (req.cache_key.len > 0 and contains(m.base_url, "openrouter.ai")) {
         try w.header(a, "x-session-id", req.cache_key);
     }
+    try llm.openCodeSessionHeader(a, &w, m, req);
     return w;
 }
 
