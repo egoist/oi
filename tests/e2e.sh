@@ -145,23 +145,38 @@ for flag in [["--input-format", "stream-json"], ["--output-format", "stream-json
     i = argv.index(flag[0]); assert argv[i + 1] == flag[1], (flag, argv)
 assert "--strict-mcp-config" in argv and '"type":"sdk"' in argv[argv.index("--mcp-config") + 1]
 assert not start[0]["has_api_key"], "ANTHROPIC_API_KEY reached Claude Code"
+assert start[0]["max_output"] == "128000", ("the model's output limit", start[0]["max_output"])
 assert [e for e in ev if e["event"] == "initialize"][0]["system"].startswith("You are oi")
 tools = [e for e in ev if e["event"] == "tools"][0]
 assert tools["schemas"] and "bash" in tools["names"] and "write" in tools["names"], tools
 EOF
 out=$(crun -c -p "again please" 2>&1); rc=$?
 check "claude: a new oi process replays the history to a new claude process" '[ $rc -eq 0 ] && grep -q "Echo (replayed)" <<<"$out" && [ "$(starts)" = 2 ] && tail -1 "$CLOG" | grep -q "conversation-history" && tail -1 "$CLOG" | grep -q "toolu_fake_2"' "$out$(tail -2 "$CLOG")"
+mkdir -p "$T/wc-cap/.oi"; echo '{"titles": false, "max_tokens": 4000}' > "$T/wc-cap/.oi/config.json"
+out=$(cd "$T/wc-cap" && PATH="$T/cbin:$PATH" FAKE_CLAUDE_LOG="$CLOG" OI_DB="$T/claude.db" timeout 60 "$OI" -m claude/claude-haiku-5-5 -p "capped" 2>&1); rc=$?
+check "claude: the configured output limit reaches Claude Code" '[ $rc -eq 0 ] && grep "\"start\"" "$CLOG" | tail -1 | grep -q "\"max_output\": \"4000\""' "$out$(grep '"start"' "$CLOG" | tail -1)"
+out=$(cd "$WC" && PATH="$T/cbin:$PATH" FAKE_CLAUDE_LOG="$CLOG" OI_DB="$T/claude.db" timeout 20 "$OI" -m claude/claude-haiku-5-5 --yolo -p "cut hello" 2>&1); rc=$?
+check "claude: a response cut off after a started tool call hands it to oi, which answers it" '[ $rc -eq 0 ] && grep -q "Recovered after: not executed: the response reached the output token limit" <<<"$out" && [ ! -e "$WC/cut.txt" ]' "rc=$rc $out$(tail -3 "$CLOG")"
+: > "$CLOG"
+out=$(crun -m claude/claude-haiku-5-5 -p "please recover alone" 2>&1); rc=$?
+check "claude: Claude Code's own retry after a cut-off answer stays in one call; the unfinished tool call is dropped" '[ $rc -eq 0 ] && grep -q "Partial. Done after recovery" <<<"$out" && grep -q "end_turn · 1 step" <<<"$out" && [ "$(starts)" = 1 ]' "rc=$rc $out$(cat "$CLOG")"
+out=$(crun -m claude/claude-haiku-5-5 -p "please give up" 2>&1); rc=$?
+check "claude: when Claude Code gives up on a cut-off answer, oi asks the model to continue" '[ $rc -eq 0 ] && grep -q "hit the output limit" <<<"$out" && grep -q "Echo (live)" <<<"$out" && ! grep -q "API Error" <<<"$out"' "rc=$rc $out$(tail -4 "$CLOG")"
+out=$(crun -m claude/claude-haiku-5-5 -p "this one is too long once" 2>&1); rc=$?
+check "claude: a prompt Claude Code finds too long is compacted and sent again" '[ $rc -eq 0 ] && grep -q "did not fit the model'"'"'s context window" <<<"$out" && grep -q "Echo (" <<<"$out"' "rc=$rc $out$(tail -4 "$CLOG")"
 : > "$CLOG"
 out=$(cd "$WC" && PATH="$T/cbin:$PATH" FAKE_CLAUDE_LOG="$CLOG" OI_DB="$T/claude.db" timeout 60 python3 - "$OI" "$WC" <<'EOF' 2>&1
 import json, subprocess, sys, time
 p = subprocess.Popen([sys.argv[1], "rpc", "-m", "claude/claude-haiku-5-5", "--yolo"], cwd=sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
-nid, texts, cur = 0, {}, 0
+nid, texts, first, cur = 0, {}, {}, 0
 def send(o): p.stdin.write(json.dumps(o) + "\n"); p.stdin.flush()
 def pump_until(pred):
     while True:
         m = json.loads(p.stdout.readline())
         u = m.get("params", {}).get("update", {}) if m.get("method") == "session/update" else {}
-        if u.get("sessionUpdate") == "agent_message_chunk": texts[cur] = texts.get(cur, "") + u["content"].get("text", "")
+        if u.get("sessionUpdate") == "agent_message_chunk":
+            texts[cur] = texts.get(cur, "") + u["content"].get("text", "")
+            first.setdefault(cur, time.time())
         if pred(m): return m
 def call(method, params):
     global nid
@@ -171,18 +186,21 @@ def call(method, params):
 idle = lambda m: m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "state_update" and m["params"]["update"]["state"] == "idle"
 call("initialize", {"protocolVersion": 2, "info": {"name": "t", "version": "0"}, "capabilities": {}})
 sid = call("session/new", {"cwd": sys.argv[2]})["result"]["sessionId"]
-for cur, prompt in enumerate(["first prompt", "second prompt", "please hang", "after cancel"]):
+for cur, prompt in enumerate(["first prompt", "second prompt", "please hang", "after cancel", "a slow reply"]):
     call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
     if prompt.endswith("hang"):
         time.sleep(1)
         send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
     m = pump_until(idle)
-    print("turn %d %s: %s" % (cur, m["params"]["update"].get("stopReason"), texts.get(cur, "")))
+    # whether text showed up well before the answer was complete
+    early = time.time() - first.get(cur, time.time()) > 1.0
+    print("turn %d %s: %s [%s]" % (cur, m["params"]["update"].get("stopReason"), texts.get(cur, ""), "early" if early else "at the end"))
 p.stdin.close(); p.wait(timeout=20)
 EOF
 )
 check "claude: the next prompt continues the live process" 'grep -q "^turn 1 end_turn: Echo (live): second prompt" <<<"$out"' "$out"
 check "claude: cancelling stops the process; the next prompt replays to a new one" 'grep -q "^turn 2 cancelled" <<<"$out" && grep -q "^turn 3 end_turn: Echo (replayed)" <<<"$out" && [ "$(starts)" = 2 ]' "$out$(cat "$CLOG")"
+check "claude: text streams as it arrives, not when the answer is done" 'grep -q "^turn 4 end_turn: Slow reply done \[early\]" <<<"$out"' "$out"
 alive=0; for pid in $(python3 -c "import json,sys; print(' '.join(str(json.loads(l)['pid']) for l in open(sys.argv[1]) if '\"start\"' in l))" "$CLOG"); do kill -0 "$pid" 2>/dev/null && alive=1; done
 check "claude: no claude process outlives oi" '[ $alive = 0 ]'
 out=$(FAKE_CLAUDE_MODE=logged_out crun -m claude/claude-haiku-5-5 -p hi 2>&1); rc=$?

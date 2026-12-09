@@ -160,7 +160,7 @@ const Proc = struct {
     line: std.ArrayList(u8) = .empty,
     err_tail: std.ArrayList(u8) = .empty,
 
-    fn spawn(k: *Kernel, a: Allocator, key: []const u8, m: catalog.Model, effort: []const u8, system: []const u8, tools: []const u8, sig: u64, err: *[]const u8) ?*Proc {
+    fn spawn(k: *Kernel, a: Allocator, key: []const u8, m: catalog.Model, effort: []const u8, max_output: u32, system: []const u8, tools: []const u8, sig: u64, err: *[]const u8) ?*Proc {
         const exe = executable(a, k.io, k.env) orelse {
             err.* = not_installed;
             return null;
@@ -184,6 +184,8 @@ const Proc = struct {
         var env = k.env.clone(a) catch return oom(err);
         _ = env.swapRemove("ANTHROPIC_API_KEY");
         _ = env.swapRemove("ANTHROPIC_AUTH_TOKEN");
+        // the output limit oi would send any other provider
+        env.put("CLAUDE_CODE_MAX_OUTPUT_TOKENS", std.fmt.allocPrint(a, "{d}", .{max_output}) catch return oom(err)) catch return oom(err);
         const child = std.process.spawn(k.io, .{
             .argv = argv.items,
             .cwd = .{ .path = k.cfg.cwd },
@@ -323,6 +325,19 @@ const Op = struct {
     conv_len: usize,
     /// Output tokens of earlier API messages in this call.
     tokens_out: i64 = 0,
+    /// In the current API message: the index of a tool_use block whose input
+    /// is still streaming, and whether one is complete. Claude Code starts
+    /// a complete call at once, so whatever the stop reason it then waits
+    /// for the result, and the call ends with the message.
+    tool_open: ?i64 = null,
+    tool_calls: bool = false,
+    /// The call ended with the message, Claude Code waiting for tool results.
+    handed_off: bool = false,
+    /// Claude Code gave up on an answer the output limit cut short.
+    cut_off: bool = false,
+    /// The request, sized for a context overflow (see finished).
+    msgs: []const json.Value,
+    extra_bytes: usize,
     /// Set by the reader, under `p.mu`.
     ended: bool = false,
     exited: bool = false,
@@ -343,10 +358,20 @@ const Op = struct {
     /// A second API message in one call (Claude Code went on by itself):
     /// keep the first one's blocks.
     fn nextMessage(op: *Op) void {
+        op.dropOpenTool();
         op.state.finish();
         op.tokens_out += op.out.tokens_out;
         op.state = anthropic.State.init(&op.call);
         op.call.done = false;
+        op.tool_calls = false;
+    }
+
+    /// A tool call the output limit cut short never ran, and Claude Code
+    /// leaves it out of the conversation: so does oi.
+    fn dropOpenTool(op: *Op) void {
+        const i = op.tool_open orelse return;
+        op.tool_open = null;
+        if (i >= 0 and i < op.state.blocks.items.len) op.state.blocks.items[@intCast(i)].obj = .null;
     }
 
     /// The pump: the call was cancelled. It ends now; the process is
@@ -378,8 +403,12 @@ fn begin(k: *Kernel, a: Allocator, m: catalog.Model, req: llm.Request, cb: llm.C
         return k.complete(cont, .success(""));
     }
     const effort = m.effort(req.effortOf(k));
+    // Claude Code reads its output limit once, at start, so it is part of
+    // the process. Not llm.maxTokens: its trim near a full window changes
+    // with every call and would restart the process each step.
+    const max_output = llm.outputLimit(k, m, req.max_tokens);
     const tools = try mcpTools(a, req.tools);
-    const sig = signature(m, effort, req.system, tools);
+    const sig = signature(m, effort, max_output, req.system, tools);
     // a session's turns (and its compaction, which may reuse the context)
     // continue its process; anything else runs on its own
     const key = if ((req.purpose == .turn or req.purpose == .compaction) and req.session_id.len > 0) req.session_id else "";
@@ -405,7 +434,7 @@ fn begin(k: *Kernel, a: Allocator, m: catalog.Model, req: llm.Request, cb: llm.C
     };
     const proc = reuse orelse spawn: {
         var err: []const u8 = "";
-        break :spawn Proc.spawn(k, a, key, m, effort, req.system, tools, sig, &err) orelse {
+        break :spawn Proc.spawn(k, a, key, m, effort, max_output, req.system, tools, sig, &err) orelse {
             out.err = err;
             return k.complete(cont, .success(""));
         };
@@ -425,6 +454,8 @@ fn begin(k: *Kernel, a: Allocator, m: catalog.Model, req: llm.Request, cb: llm.C
         .cancel = req.cancelOf(k),
         .conv_hash = prefixHash(msgs, msgs.len),
         .conv_len = msgs.len,
+        .msgs = msgs,
+        .extra_bytes = req.system.len + tools.len,
     };
     op.call = .{ .k = k, .a = a, .model = m, .res = out, .cb = cb };
     op.state = anthropic.State.init(&op.call);
@@ -461,9 +492,19 @@ fn finished(op: *Op, k: *Kernel, _: Kernel.Result) void {
     } else if (op.result_err.len > 0) {
         res.err = op.result_err;
     }
+    if (res.err.len > 0 and !op.stopped and llm.isContextOverflow(0, res.err)) {
+        // the turn compacts to below this size and sends the step again
+        res.overflow = true;
+        res.request_bytes = op.extra_bytes;
+        for (op.msgs) |msg| res.request_bytes += if (json.stringify(op.a, msg)) |x| x.len else |_| 0;
+    }
     if (res.err.len == 0) {
+        op.dropOpenTool();
         op.state.finish();
         res.tokens_out += op.tokens_out;
+        // Claude Code's own retries did not finish the answer: a cut-off
+        // response, which the turn continues as with any provider
+        if (op.cut_off) res.stop_reason = "max_tokens";
         cleanContent(op.a, res) catch {
             res.err = "out of memory";
         };
@@ -490,7 +531,7 @@ fn finished(op: *Op, k: *Kernel, _: Kernel.Result) void {
                     break;
                 };
             }
-            p.parked = eql(u8, res.stop_reason, "tool_use");
+            p.parked = op.handed_off;
         }
         p.mu.unlock(k.io);
     }
@@ -553,6 +594,11 @@ fn readLoop(p: *Proc) void {
             const rest = p.line.items.len - from;
             std.mem.copyForwards(u8, p.line.items[0..rest], p.line.items[from..]);
             p.line.shrinkRetainingCapacity(rest);
+            // show what arrived now, not once 1 KiB has piled up (as the
+            // HTTP path flushes after each read)
+            p.mu.lockUncancelable(io);
+            if (p.op) |op| op.call.flushPending();
+            p.mu.unlock(io);
         }
         if (eof) break;
     }
@@ -593,16 +639,33 @@ fn handleLine(p: *Proc, a: Allocator, line: []const u8) void {
         const ev = json.get(v, "event") orelse return;
         const et = json.str(ev, "type");
         if (eql(u8, et, "message_start") and op.call.done) op.nextMessage();
+        if (eql(u8, et, "content_block_start")) {
+            const blk = json.get(ev, "content_block") orelse .null;
+            if (eql(u8, json.str(blk, "type"), "tool_use")) op.tool_open = json.int(ev, "index");
+        } else if (eql(u8, et, "content_block_stop")) {
+            if (op.tool_open == json.int(ev, "index")) {
+                op.tool_open = null;
+                op.tool_calls = true;
+            }
+        }
         const data = json.stringify(a, ev) catch return;
         op.state.onEvent("", data);
-        // Claude Code now waits for the tool results: so does the call
-        if (eql(u8, et, "message_stop") and eql(u8, op.out.stop_reason, "tool_use")) op.end();
+        // Claude Code now waits for the tool results (it started the
+        // complete calls already, even in a response the output limit cut
+        // short): so does the call
+        if (eql(u8, et, "message_stop") and (op.tool_calls or eql(u8, op.out.stop_reason, "tool_use"))) {
+            op.handed_off = true;
+            op.end();
+        }
     } else if (eql(u8, typ, "assistant")) {
         // an API error Claude Code reports as a message ("Not logged in")
-        if (json.str(v, "error").len == 0) return;
-        if (op.result_err.len == 0) op.result_err = apiError(op.a, v);
+        const code = json.str(v, "error");
+        if (code.len == 0) return;
+        if (eql(u8, code, "max_output_tokens")) {
+            op.cut_off = true;
+        } else if (op.result_err.len == 0) op.result_err = apiError(op.a, v);
     } else if (eql(u8, typ, "result")) {
-        if (json.boolean(v, "is_error") and op.result_err.len == 0) op.result_err = resultError(op.a, v);
+        if (json.boolean(v, "is_error") and !op.cut_off and op.result_err.len == 0) op.result_err = resultError(op.a, v);
         op.end();
     }
 }
@@ -737,8 +800,9 @@ fn prefixHash(msgs: []const json.Value, n: usize) u64 {
     return h;
 }
 
-fn signature(m: catalog.Model, effort: []const u8, system: []const u8, tools: []const u8) u64 {
+fn signature(m: catalog.Model, effort: []const u8, max_output: u32, system: []const u8, tools: []const u8) u64 {
     var h = std.hash.Wyhash.init(0);
+    h.update(std.mem.asBytes(&max_output));
     for ([_][]const u8{ m.id, effort, system, tools }) |s| {
         h.update(s);
         h.update("\x00");
