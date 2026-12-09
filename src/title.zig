@@ -170,6 +170,7 @@ fn pick(k: *Kernel, session: Model) ?Model {
 const preferred = [_]struct { provider: []const u8, id: []const u8 }{
     .{ .provider = "anthropic", .id = "claude-haiku-5-5" },
     .{ .provider = "opencode", .id = "claude-haiku-5-5" },
+    .{ .provider = "claude", .id = "claude-haiku-5-5" },
     .{ .provider = "openrouter", .id = "anthropic/claude-haiku-5-5" },
     .{ .provider = "openrouter", .id = "google/gemini-flash-lite-latest" },
     .{ .provider = "openai", .id = "gpt-6.2-luna" },

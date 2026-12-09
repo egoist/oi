@@ -22,5 +22,5 @@ On Linux and macOS, the `bash` tool uses `OI_SHELL` if set, otherwise `bash` fro
 - **Sub-agents** can't be started from Codemode or plugins.
 - **ACP v2** is still a preview spec and may change.
 - **macOS:** the Seatbelt sandbox doesn't run in CI yet.
-- **Subscriptions:** ChatGPT and Grok only (see [Providers](providers.md)). `oi usage` doesn't report Grok plans yet, and the Codex browser sign-in needs port 1455 free.
-- **Not supported:** Bedrock, Vertex, Azure OpenAI, and Claude Pro/Max or Copilot subscriptions.
+- **Subscriptions:** ChatGPT, Grok and Claude (see [Providers](providers.md)). `oi usage` doesn't report Grok or Claude plans yet, and the Codex browser sign-in needs port 1455 free. Claude plans need Claude Code installed; on Windows oi looks for `claude.exe` on `PATH` (set `OI_CLAUDE_PATH` otherwise).
+- **Not supported:** Bedrock, Vertex, Azure OpenAI, and Copilot subscriptions.

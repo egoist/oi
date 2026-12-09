@@ -11,14 +11,17 @@ const usage_text =
     \\usage:
     \\  oi login codex [--device] sign in with a ChatGPT plan (Plus, Pro, Business, Enterprise, Edu)
     \\  oi login grok [--device]  sign in with a SuperGrok or X Premium plan
+    \\  oi login claude           sign in to Claude Code with a Claude plan (runs `claude auth login`)
     \\  oi login                  show which subscriptions are signed in
     \\  oi logout <codex|grok>    sign out and revoke the stored tokens
+    \\  oi logout claude          sign out of Claude Code (runs `claude auth logout`)
     \\  oi usage [codex] [--json] show the plan's usage limits
     \\
     \\A browser opens to sign in (OI_NO_BROWSER=1 only prints the URL). Pass --device on
     \\headless or remote machines to print a code to enter on another device instead of
     \\using a loopback redirect. The tokens are stored in the OS keychain; models are then
-    \\available as codex/<model> and grok/<model>.
+    \\available as codex/<model> and grok/<model>. Claude models (claude/<model>) run through
+    \\your installed Claude Code, which keeps its own sign-in: oi never reads it.
     \\
 ;
 
@@ -44,10 +47,12 @@ pub fn login(k: *Kernel, a: Allocator, rest: []const []const u8) u8 {
             return 0;
         } else if (std.mem.eql(u8, arg, "--device")) {
             device = true;
+        } else if (std.mem.eql(u8, arg, "claude")) {
+            return claudeLogin(k, a, w);
         } else if (sub.Kind.parse(arg)) |kd| {
             kind = kd;
         } else {
-            std.debug.print("oi login: unknown subscription \"{s}\" (codex or grok)\n", .{arg});
+            std.debug.print("oi login: unknown subscription \"{s}\" (codex, grok or claude)\n", .{arg});
             return 2;
         }
     }
@@ -93,6 +98,74 @@ fn browser(k: *Kernel, a: Allocator, kind: sub.Kind, w: *Io.Writer) oi.oauth.Out
     return sub.finish(k, a, p);
 }
 
+/// `oi login claude`: Claude Code's own sign-in, which keeps the
+/// credential to itself.
+fn claudeLogin(k: *Kernel, a: Allocator, w: *Io.Writer) u8 {
+    const exe = oi.claude_code.executable(a, k.io, k.env) orelse {
+        std.debug.print("oi: {s}\n", .{oi.claude_code.not_installed});
+        return 1;
+    };
+    w.print("Running `{s} auth login`; Claude Code keeps the sign-in, oi never reads it.\n", .{exe}) catch {};
+    w.flush() catch {};
+    const code = runClaude(k, exe, "login");
+    if (code != 0) return code;
+    if (k.catalog.get("claude")) |p| if (p.models.count() > 0) {
+        w.writeAll("Models:") catch {};
+        for (p.models.keys()) |id| w.print(" claude/{s}", .{id}) catch {};
+        w.print("\nUse one with `oi -m claude/{s}`, or /model claude/ in the UI.\n", .{p.models.keys()[0]}) catch {};
+    };
+    return 0;
+}
+
+/// Runs `claude auth <cmd>` on this terminal; its exit code.
+fn runClaude(k: *Kernel, exe: []const u8, cmd: []const u8) u8 {
+    var child = std.process.spawn(k.io, .{
+        .argv = &.{ exe, "auth", cmd },
+        .environ_map = oi.platform.inherited_env,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch |e| {
+        std.debug.print("oi: cannot run {s}: {s}\n", .{ exe, @errorName(e) });
+        return 1;
+    };
+    const term = child.wait(k.io) catch return 1;
+    return switch (term) {
+        .exited => |c| c,
+        else => 1,
+    };
+}
+
+/// The claude line of `oi login`, from `claude auth status`.
+fn claudeStatus(k: *Kernel, a: Allocator, w: *Io.Writer) void {
+    const exe = oi.claude_code.executable(a, k.io, k.env) orelse {
+        w.writeAll("claude not installed · Claude Code signs in to a Claude plan (https://claude.com/claude-code)\n") catch {};
+        return;
+    };
+    const r = std.process.run(a, k.io, .{
+        .argv = &.{ exe, "auth", "status" },
+        .environ_map = oi.platform.inherited_env,
+        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(15_000), .clock = .awake } },
+    }) catch {
+        w.print("claude `{s} auth status` failed\n", .{exe}) catch {};
+        return;
+    };
+    const v = oi.json.parseOrNull(a, r.stdout) orelse {
+        w.print("claude {s}\n", .{oi.util.firstLine(oi.util.trimSpace(r.stdout), 200)}) catch {};
+        return;
+    };
+    if (!oi.json.boolean(v, "loggedIn")) {
+        w.writeAll("claude not signed in · `oi login claude` (Claude Code's own sign-in)\n") catch {};
+        return;
+    }
+    w.writeAll("claude signed in to Claude Code") catch {};
+    for ([_][]const u8{ "authMethod", "subscriptionType", "email" }) |key| {
+        const s = oi.json.str(v, key);
+        if (s.len > 0) w.print(" · {s}", .{s}) catch {};
+    }
+    w.writeAll("\n") catch {};
+}
+
 /// One line per subscription.
 fn status(k: *Kernel, a: Allocator, w: *Io.Writer) void {
     const now = oi.oauth.nowS(k.io);
@@ -105,12 +178,20 @@ fn status(k: *Kernel, a: Allocator, w: *Io.Writer) void {
             w.print("{s: <6} signed in to {s}{s}{s}{s}\n", .{ inf.id, inf.name, if (who.len > 0) " · " else "", who, left }) catch {};
         } else w.print("{s: <6} not signed in · `oi login {s}` ({s})\n", .{ inf.id, inf.id, inf.plans }) catch {};
     }
+    claudeStatus(k, a, w);
 }
 
 pub fn logout(k: *Kernel, a: Allocator, rest: []const []const u8) u8 {
     if (rest.len != 1 or isHelp(rest[0])) return bad();
+    if (std.mem.eql(u8, rest[0], "claude")) {
+        const exe = oi.claude_code.executable(a, k.io, k.env) orelse {
+            std.debug.print("oi: {s}\n", .{oi.claude_code.not_installed});
+            return 1;
+        };
+        return runClaude(k, exe, "logout");
+    }
     const kind = sub.Kind.parse(rest[0]) orelse {
-        std.debug.print("oi logout: unknown subscription \"{s}\" (codex or grok)\n", .{rest[0]});
+        std.debug.print("oi logout: unknown subscription \"{s}\" (codex, grok or claude)\n", .{rest[0]});
         return 2;
     };
     if (!sub.logout(k, a, kind)) {

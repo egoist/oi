@@ -85,6 +85,8 @@ commands: Commands.Registry = .{},
 skills: Skills.Registry = .{},
 /// Title requests in flight (title.zig).
 titles: title.Registry = .{},
+/// Claude Code processes kept for their sessions (claude_code.zig).
+claude: @import("claude_code.zig").Registry = .{},
 /// Sessions whose session_start hooks ran in this process (gpa keys).
 started: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -498,6 +500,7 @@ pub fn close(k: *Kernel) void {
     k.agents.deinit(k);
     // background shells first: their readers run on the job group
     k.shells.deinit(k);
+    k.claude.deinit(k);
     k.jobs.cancel(k.io);
     k.commands.deinit(k);
     k.skills.deinit(k);

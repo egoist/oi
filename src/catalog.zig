@@ -38,6 +38,8 @@ pub const WireApi = enum {
     openai_completions,
     /// POST {base}/models/{id}:streamGenerateContent?alt=sse
     google_generative,
+    /// The user's `claude` program (claude_code.zig): a Claude plan.
+    claude_code,
     unsupported,
 
     pub fn name(api: WireApi) []const u8 {
@@ -46,6 +48,7 @@ pub const WireApi = enum {
             .openai_responses => "openai-responses",
             .openai_completions => "openai-completions",
             .google_generative => "google-generative-ai",
+            .claude_code => "claude-code",
             .unsupported => "unsupported",
         };
     }
@@ -1083,6 +1086,11 @@ const builtin_snapshot =
     \\   "gpt-6.1-terra": {"name":"GPT-6.1 Terra","context":500000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true}}},
     \\ "grok": {"name":"Grok subscription","api":"openai-responses","base_url":"https://cli-chat-proxy.grok.com/v1","models":{
     \\   "grok-build": {"name":"Grok Build","context":256000,"max_output":64000,"reasoning":true,"images":true}}},
+    \\ "claude": {"name":"Claude subscription (Claude Code)","api":"claude-code","models":{
+    \\   "claude-opus-5-5":   {"name":"Claude Opus 5.5","context":1000000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true,"pdf":true},
+    \\   "claude-fable-5-2":  {"name":"Claude Fable 5.2","context":1000000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true,"pdf":true},
+    \\   "claude-sonnet-5-5": {"name":"Claude Sonnet 5.5","context":1000000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true,"pdf":true},
+    \\   "claude-haiku-5-5":  {"name":"Claude Haiku 5.5","context":1000000,"max_output":128000,"efforts":["low","medium","high","xhigh","max"],"temperature":false,"images":true,"pdf":true}}},
     \\ "openrouter": {"name":"OpenRouter","api":"openai-completions","base_url":"https://openrouter.ai/api/v1","env":["OPENROUTER_API_KEY"],"models":{}},
     \\ "ollama": {"name":"Ollama (local)","api":"openai-completions","base_url":"http://127.0.0.1:11434/v1","env":["OLLAMA_API_KEY"],"models":{}},
     \\ "lmstudio": {"name":"LM Studio (local)","api":"openai-completions","base_url":"http://127.0.0.1:1234/v1","env":["LMSTUDIO_API_KEY"],"models":{}}

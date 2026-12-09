@@ -18,6 +18,7 @@ pub const sse = @import("sse.zig");
 pub const transport = @import("transport.zig");
 pub const secrets = @import("secrets.zig");
 pub const subscription = @import("subscription.zig");
+pub const claude_code = @import("claude_code.zig");
 pub const oauth = @import("oauth.zig");
 pub const gate = @import("gate.zig");
 pub const tools = @import("tools.zig");

@@ -144,6 +144,7 @@ fn addUsage(s: *Scope, r: llm.Result) void {
 const preferred = [_]struct { provider: []const u8, id: []const u8 }{
     .{ .provider = "anthropic", .id = "claude-sonnet-5-5" },
     .{ .provider = "opencode", .id = "claude-sonnet-5-5" },
+    .{ .provider = "claude", .id = "claude-sonnet-5-5" },
     .{ .provider = "openrouter", .id = "anthropic/claude-sonnet-5-5" },
     // OpenAI's tiers run Astra, Sol, Terra, Luna: Terra is Sonnet's peer
     .{ .provider = "openai", .id = "gpt-6.1-terra" },

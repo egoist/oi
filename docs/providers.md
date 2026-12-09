@@ -17,12 +17,13 @@ oi also reads each provider's usual environment variable, such as `GEMINI_API_KE
 
 ## Subscriptions
 
-A ChatGPT or Grok subscription works instead of an API key:
+A ChatGPT, Grok or Claude subscription works instead of an API key:
 
 | Provider | Sign in | Plans |
 |---|---|---|
 | `codex` | `oi login codex` | ChatGPT Plus, Pro, Business, Enterprise or Edu |
 | `grok` | `oi login grok` | SuperGrok or X Premium |
+| `claude` | `oi login claude` ([through Claude Code](#claude-through-claude-code)) | Claude Pro, Max, Team or Enterprise |
 
 A browser opens to sign in. In the UI, run `/login codex` (or pick the provider in `/provider`). On remote, SSH or headless machines without a local browser redirect, pass `--device` (`oi login codex --device` or `oi login grok --device`) to print a URL and one-time code to enter on another device. `OI_NO_BROWSER=1` only prints the browser login URL.
 
@@ -38,7 +39,22 @@ Signing in fetches the models your plan includes; `oi models --refresh` fetches 
 
 The tokens are stored in your OS keychain as `login:codex` and `login:grok`. oi refreshes them before they expire. A refresh token works only once, so a lock keeps two oi processes from refreshing at the same time. These are the public sign-in clients of the Codex and Grok CLIs.
 
-Claude Pro/Max and Copilot subscriptions are not supported.
+### Claude, through Claude Code
+
+`claude/<model>` (Opus, Fable, Sonnet and Haiku) runs on a Claude plan through [Claude Code](https://claude.com/claude-code), which must be installed and signed in. oi never reads or stores the Claude sign-in: `oi login claude` runs `claude auth login`, `oi logout claude` runs `claude auth logout`, and `oi login` shows what `claude auth status` reports.
+
+```sh
+oi login claude
+oi -m claude/claude-sonnet-5-5
+```
+
+oi runs the unmodified `claude` program the way Anthropic's Agent SDK does (`claude -p` with streaming JSON input and output), with Claude Code's own tools, settings, `CLAUDE.md`, MCP servers and slash commands turned off. oi's system prompt and tools take their place: the tools reach Claude as an MCP server over the same pipe, and oi runs every call itself, so approvals, the sandbox, rewind, hooks and plugins work as they do with any other provider. Set `OI_CLAUDE_PATH` when `claude` isn't on `PATH`. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from Claude Code's environment, so the plan pays, not an API key.
+
+A session keeps its `claude` process while the conversation goes on. A new oi process, a rewind, a compaction, a cancelled turn or a change of model or effort starts a new one, which gets the history as a transcript in its first message: earlier tool calls arrive as text, and earlier reasoning is left out. Titles and reviews run in a process of their own. The turn footer shows no cost, and when the plan's limit is reached the error is Claude Code's message.
+
+Anthropic's terms let you sign in to the unmodified Claude Code with your own subscription, but the [Agent SDK documentation](https://code.claude.com/docs/en/agent-sdk/overview) says that, unless previously approved, third-party products should not offer claude.ai login or rate limits. Check that your use fits [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
+
+Copilot subscriptions are not supported.
 
 ## Custom providers
 
