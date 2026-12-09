@@ -282,6 +282,7 @@ pub fn doctor(c: Ctx) !u8 {
         any_login = true;
     };
     try w.writeAll(if (any_login) "\n" else " none (`oi login codex|grok`)\n");
+    try w.print("claude code {s}\n", .{oi.claude_code.executable(c.arena, c.io(), k.env) orelse "not found (claude/<model> needs it)"});
     try w.print("secrets     {d} value(s) tracked for redaction\n", .{k.secrets.items.items.len});
     try oi.skills.doctor(k, w);
     try oi.plane.doctor(k, w);
@@ -324,6 +325,10 @@ fn contains(list: []const []const u8, s: []const u8) bool {
 /// `keyed` lists keychain accounts (secrets.keychainAccounts); on macOS it
 /// is empty, so keychain keys show up only once checked by name.
 pub fn providerStatus(a: Allocator, env: *const std.process.Environ.Map, p: *const oi.catalog.Provider, keyed: []const []const u8) ProviderStatus {
+    if (p.api == .claude_code) {
+        if (oi.claude_code.installed(env)) return .{ .connected = true, .how = "Claude Code's sign-in" };
+        return .{ .how = "Claude plan · install Claude Code, then `oi login claude`" };
+    }
     if (oi.subscription.Kind.of(p.id)) |kind| {
         if (contains(keyed, kind.item())) return .{ .connected = true, .how = std.fmt.allocPrint(a, "oi login {s}", .{kind.info().id}) catch "oi login" };
         return .{ .how = std.fmt.allocPrint(a, "{s} plan · enter to sign in", .{kind.info().plans}) catch "" };
@@ -344,6 +349,7 @@ pub fn providerStatus(a: Allocator, env: *const std.process.Environ.Map, p: *con
 
 /// Non-allocating check of whether a provider currently has credentials.
 pub fn isProviderConnected(env: *const std.process.Environ.Map, p: *const oi.catalog.Provider, keyed: []const []const u8) bool {
+    if (p.api == .claude_code) return oi.claude_code.installed(env);
     if (oi.subscription.Kind.of(p.id)) |kind| return contains(keyed, kind.item());
     if (p.api_key.env.len > 0) return util.getenv(env, p.api_key.env).len > 0;
     if (p.api_key.keychain.len > 0 and contains(keyed, p.api_key.keychain)) return true;
@@ -357,9 +363,9 @@ pub fn isProviderConnected(env: *const std.process.Environ.Map, p: *const oi.cat
 /// First-party providers and the main gateways first, then everything else.
 pub fn providerRank(pid: []const u8) u8 {
     const ranks = [_]struct { []const u8, u8 }{
-        .{ "anthropic", 0 }, .{ "openai", 1 }, .{ "google", 2 },   .{ "opencode", 3 }, .{ "openrouter", 4 },
-        .{ "codex", 3 },     .{ "grok", 3 },   .{ "xai", 5 },      .{ "mistral", 5 },  .{ "deepseek", 5 },
-        .{ "groq", 5 },      .{ "ollama", 6 }, .{ "lmstudio", 6 },
+        .{ "anthropic", 0 }, .{ "openai", 1 }, .{ "google", 2 }, .{ "opencode", 3 }, .{ "openrouter", 4 },
+        .{ "codex", 3 },     .{ "grok", 3 },   .{ "claude", 3 }, .{ "xai", 5 },      .{ "mistral", 5 },
+        .{ "deepseek", 5 },  .{ "groq", 5 },   .{ "ollama", 6 }, .{ "lmstudio", 6 },
     };
     for (ranks) |r| if (std.mem.eql(u8, r[0], pid)) return r[1];
     return 10;
@@ -464,7 +470,7 @@ pub fn models(c: Ctx) !u8 {
             cost,
             if (r.m.reasoning) "reasoning " else "",
             if (r.m.images) "images " else "",
-            if (r.cred) "" else if (oi.subscription.Kind.of(r.m.provider) != null) "(not signed in)" else "(no key)",
+            if (r.cred) "" else if (r.m.api == .claude_code) "(Claude Code not found)" else if (oi.subscription.Kind.of(r.m.provider) != null) "(not signed in)" else "(no key)",
             if (std.mem.eql(u8, r.ref, k.cfg.model)) " ← current" else "",
         });
     }

@@ -15,6 +15,7 @@ const transport = @import("transport.zig");
 const replay = @import("replay.zig");
 const Scope = @import("Scope.zig");
 const subscription = @import("subscription.zig");
+const claude_code = @import("claude_code.zig");
 
 pub const anthropic = @import("wire/anthropic.zig");
 pub const responses = @import("wire/responses.zig");
@@ -243,7 +244,7 @@ fn Adapter(comptime api: catalog.WireApi) type {
         .openai_responses => responses,
         .openai_completions => completions,
         .google_generative => gemini,
-        .unsupported => unreachable,
+        .claude_code, .unsupported => unreachable,
     };
 }
 
@@ -251,7 +252,7 @@ fn Adapter(comptime api: catalog.WireApi) type {
 /// record request bodies in a real wire format).
 pub fn buildRequest(a: Allocator, k: *Kernel, m: catalog.Model, cred: Credential, req: Request) Allocator.Error!WireRequest {
     return switch (m.api) {
-        .unsupported => anthropic.build(a, k, m, cred, req),
+        .unsupported, .claude_code => anthropic.build(a, k, m, cred, req),
         inline else => |api| Adapter(api).build(a, k, m, cred, req),
     };
 }
@@ -266,6 +267,14 @@ pub const CredentialError = error{ NoCredentials, OutOfMemory };
 /// Resolves the credential for `m`; strings in `a`. On failure `msg` is set.
 pub fn credential(k: *Kernel, a: Allocator, m: catalog.Model, msg: *[]const u8) CredentialError!Credential {
     if (subscription.Kind.of(m.provider)) |kind| return subscription.credential(k, a, kind, msg);
+    // Claude Code signs in by itself: oi never sees the credential
+    if (m.api == .claude_code) {
+        const exe = claude_code.executable(a, k.io, k.env) orelse {
+            msg.* = claude_code.not_installed;
+            return error.NoCredentials;
+        };
+        return .{ .value = "", .source = try std.fmt.allocPrint(a, "Claude Code's sign-in ({s})", .{exe}) };
+    }
     const p = k.catalog.get(m.provider);
     var c: Credential = .{ .value = "" };
     if (p) |pp| {
@@ -409,6 +418,7 @@ pub fn start(k: *Kernel, a: Allocator, req: Request, cb: Callbacks, out: *Result
         out.err = std.fmt.allocPrint(a, "{s}/{s} has no supported wire API", .{ m.provider, m.id }) catch "unsupported model";
         return k.complete(cont, .success(""));
     }
+    if (m.api == .claude_code) return claude_code.start(k, a, m, req, cb, out, cont);
     const cred = credentialCached(k, a, m, &out.err) orelse return k.complete(cont, .success(""));
     if (cred.login) |kind| if (subscription.staleAt(cred.expires_at, @divTrunc(util.nowNs(k.io), std.time.ns_per_s))) {
         return Reauth.begin(k, a, m, kind, cred.value, req, cb, out, cont);
@@ -418,7 +428,7 @@ pub fn start(k: *Kernel, a: Allocator, req: Request, cb: Callbacks, out: *Result
 
 fn beginOp(k: *Kernel, a: Allocator, m: catalog.Model, cred: Credential, req: Request, cb: Callbacks, out: *Result, cont: Kernel.Cont, reauthed: bool) void {
     switch (m.api) {
-        .unsupported => unreachable,
+        .unsupported, .claude_code => unreachable,
         inline else => |api| Op(Adapter(api)).begin(k, a, m, cred, req, cb, out, cont, reauthed),
     }
 }

@@ -144,6 +144,22 @@ fn findInPath(a: Allocator, io: Io, path_env: []const u8, name: []const u8) Allo
     return null;
 }
 
+/// `name` on PATH (on Windows, `name.exe`); null when it is not there.
+/// Caller owns the result.
+pub fn findExecutable(a: Allocator, io: Io, env: *const std.process.Environ.Map, name: []const u8) Allocator.Error!?[]u8 {
+    const path_env = env.get("PATH") orelse return null;
+    if (!is_windows) return findInPath(a, io, path_env, name);
+    var it = std.mem.splitScalar(u8, path_env, ';');
+    while (it.next()) |dir| {
+        const trimmed = std.mem.trimEnd(u8, dir, "\\/");
+        if (trimmed.len == 0) continue;
+        const candidate = try std.mem.concat(a, u8, &.{ trimmed, "\\", name, ".exe" });
+        if (isExecutable(io, candidate)) return candidate;
+        a.free(candidate);
+    }
+    return null;
+}
+
 fn isExecutable(io: Io, p: []const u8) bool {
     const st = Io.Dir.cwd().statFile(io, p, .{}) catch return false;
     if (st.kind != .file) return false;

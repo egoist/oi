@@ -44,8 +44,8 @@ const usage =
     \\  oi secret set <name>            store a secret in the OS keychain (reads stdin)
     \\  oi mcp list|login|logout [server]
     \\                                  MCP servers and their status; OAuth login for HTTP servers
-    \\  oi login [codex|grok]           sign in with a ChatGPT or SuperGrok subscription
-    \\  oi logout <codex|grok>          sign out of a subscription
+    \\  oi login [codex|grok|claude]    sign in with a ChatGPT, SuperGrok or Claude subscription
+    \\  oi logout <codex|grok|claude>   sign out of a subscription
     \\  oi usage [codex] [--json]       a subscription's usage limits
     \\  oi models [query] [--refresh]   list models (built-in + oi's catalog); --refresh re-downloads
     \\  oi doctor                       report sandbox, runtime and config status

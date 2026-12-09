@@ -53,7 +53,7 @@ pub const list = [_]Command{
     .{ .name = "new", .aliases = &.{"clear"}, .desc = "Start a fresh session" },
     .{ .name = "resume", .args = "[session]", .desc = "Resume a session from this directory", .noun = "Sessions", .choices = sessionChoices },
     .{ .name = "provider", .args = "[provider]", .desc = "Choose a provider and connect it with an API key", .noun = "Providers", .choices = providerChoices },
-    .{ .name = "login", .args = "[codex|grok]", .desc = "Sign in with a ChatGPT or SuperGrok subscription", .noun = "Subscriptions", .choices = loginChoices },
+    .{ .name = "login", .args = "[codex|grok|claude]", .desc = "Sign in with a ChatGPT, SuperGrok or Claude subscription", .noun = "Subscriptions", .choices = loginChoices },
     .{ .name = "logout", .args = "[provider]", .desc = "Sign out of a subscription, or remove a provider's stored key", .noun = "Sign-ins and stored keys", .choices = logoutChoices },
     .{ .name = "usage", .args = "[codex]", .desc = "Show your subscription's usage limits" },
     .{ .name = "model", .args = "[provider/model]", .desc = "Choose a model, or pass provider/model", .noun = "Models", .choices = modelChoices },
@@ -350,8 +350,12 @@ pub const Session = struct {
         } else if (eql(u8, name, "provider")) {
             try s.provider(a, w, arg);
         } else if (eql(u8, name, "login")) {
+            if (eql(u8, arg, "claude") or (arg.len == 0 and k.model.api == .claude_code)) {
+                try w.writeAll(claude_login_hint);
+                return false;
+            }
             const kind = oi.subscription.Kind.parse(if (arg.len > 0) arg else k.model.provider) orelse {
-                try w.writeAll("usage: /login codex|grok  (ChatGPT or SuperGrok / X Premium subscription)\n");
+                try w.writeAll("usage: /login codex|grok|claude  (ChatGPT, SuperGrok / X Premium or Claude subscription)\n");
                 return false;
             };
             try s.login(w, kind);
@@ -360,6 +364,10 @@ pub const Session = struct {
             if (oi.subscription.usage(k, a, kind, w, false)) |e| try w.print("{s}\n", .{e});
         } else if (eql(u8, name, "logout")) {
             const id = if (arg.len > 0) arg else k.model.provider;
+            if (eql(u8, id, "claude")) {
+                try w.writeAll("Claude Code keeps the Claude sign-in: run `oi logout claude` (or `claude auth logout`) in a terminal\n");
+                return false;
+            }
             if (oi.subscription.Kind.parse(id)) |kind| {
                 if (oi.subscription.logout(k, a, kind)) {
                     s.keychainInvalidate();
@@ -496,6 +504,17 @@ pub const Session = struct {
         }
         const pp = p.?;
         const name = if (pp.name.len > 0) pp.name else pp.id;
+        if (pp.api == .claude_code) {
+            // Claude Code signs in by itself
+            if (!oi.claude_code.installed(k.env)) {
+                try w.print("{s}\n", .{oi.claude_code.not_installed});
+                return;
+            }
+            try w.print("{s} runs through Claude Code and its sign-in. ", .{name});
+            try w.writeAll(claude_login_hint);
+            s.next_draft = try std.fmt.allocPrint(k.arena.allocator(), "/model {s}/", .{pp.id});
+            return;
+        }
         if (oi.subscription.Kind.of(pp.id)) |kind| {
             // a subscription connects by signing in
             if (!oi.subscription.signedIn(a, k.io, kind, s.keychainCached())) return s.login(w, kind);
@@ -640,8 +659,15 @@ fn loginChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]
             .current = std.mem.eql(u8, kind.info().id, s.k.model.provider),
         });
     }
+    try out.append(a, .{
+        .label = "claude",
+        .desc = "Claude · Pro, Max, Team or Enterprise · through Claude Code's own sign-in",
+        .current = s.k.model.api == .claude_code,
+    });
     return out.items;
 }
+
+const claude_login_hint = "Sign in from a terminal with `oi login claude` (it runs `claude auth login`); `claude auth status` shows the account.\n";
 
 fn logoutChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
     _ = query;
@@ -673,7 +699,7 @@ fn modelChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]
     var cur: ?usize = null;
     for (rows) |r| {
         var b: [16]u8 = undefined;
-        const desc = try std.fmt.allocPrint(a, "{s} · {s} ctx{s}{s}", .{ if (r.m.name.len > 0) r.m.name else r.m.id, util.humanTokens(&b, r.m.context_window), if (r.m.reasoning) " · reasoning" else "", if (r.cred) "" else if (oi.subscription.Kind.of(r.m.provider) != null) " · not signed in" else " · no key" });
+        const desc = try std.fmt.allocPrint(a, "{s} · {s} ctx{s}{s}", .{ if (r.m.name.len > 0) r.m.name else r.m.id, util.humanTokens(&b, r.m.context_window), if (r.m.reasoning) " · reasoning" else "", if (r.cred) "" else if (r.m.api == .claude_code) " · Claude Code not found" else if (oi.subscription.Kind.of(r.m.provider) != null) " · not signed in" else " · no key" });
         const is_cur = std.mem.eql(u8, r.ref, k.cfg.model);
         if (is_cur) cur = out.items.len;
         try out.append(a, .{ .label = r.ref, .desc = desc, .current = is_cur });
