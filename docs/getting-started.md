@@ -12,6 +12,12 @@ On Windows:
 irm https://oi.egoist.dev/install.ps1 | iex
 ```
 
+On Nix / NixOS:
+
+```sh
+nix profile install github:egoist/oi
+```
+
 This installs a checksum-verified binary to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\oi`). Set `OI_VERSION` to pin a release or `OI_INSTALL_DIR` to install elsewhere.
 
 Or with [mise](https://mise.jdx.dev):

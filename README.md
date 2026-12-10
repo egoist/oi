@@ -14,10 +14,10 @@ On Windows:
 irm https://oi.egoist.dev/install.ps1 | iex
 ```
 
-Or with [mise](https://mise.jdx.dev):
+On Nix / NixOS:
 
 ```sh
-mise use -g github:egoist/oi
+nix profile install github:egoist/oi
 ```
 
 The binary is checksum-verified and updates itself daily (`oi update` to update now).

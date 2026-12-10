@@ -2,7 +2,7 @@
 
 ## Build
 
-oi needs only Zig 0.17.1 (`mise install`). SQLite and quickjs-ng are vendored and compiled by Zig, so there is no C toolchain to set up.
+oi needs only Zig 0.17.1 (`mise install` or `nix develop`). SQLite and quickjs-ng are vendored and compiled by Zig, so there is no C toolchain to set up.
 
 ```sh
 zig build                       # debug build: zig-out/bin/oi
