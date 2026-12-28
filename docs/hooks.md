@@ -30,6 +30,17 @@ A hook gets the event as JSON on stdin, plus `OI_HOOK_EVENT`, `OI_SESSION_ID`, `
 
 Hooks run in the sandbox when it's on, and time out after `timeout_ms` (default 60 s).
 
+### Tool hook payloads
+
+- `before_tool` receives the tool `name` and its `input`. For Bash, the command is
+  in `input.command`. To change it, return `{"input": {...}}` with the full input
+  object, including any unchanged fields. oi checks permissions on the rewritten
+  input.
+- `after_tool` receives the final `input`, a text preview in `content`, and the
+  boolean `is_error`. For Bash, a nonzero exit sets `is_error` and the exit code
+  appears in the text. The hook sees up to 64 KiB of tool content. Return `{}`
+  to keep the tool result as it is.
+
 ## Trust
 
 Hooks in your own config run as written. Hooks from a repository's `.oi/config.json` ask for approval first, unless one of your own `hook(<command>)` rules allows them or you chose `yolo` mode yourself (in your own config, with `--yolo`, or in the UI). The repository's own rules and `permission_mode` can't approve them.
