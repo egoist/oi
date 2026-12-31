@@ -31,10 +31,11 @@ pub const Error = error{ OutOfMemory, Unterminated };
 /// which are allocated in `a`.
 pub fn parse(a: Allocator, text: []const u8) Error!Doc {
     const t = std.mem.trimStart(u8, text, " \t\r\n\xef\xbb\xbf");
-    if (!std.mem.startsWith(u8, t, "---")) return .{ .body = util.trimSpace(text) };
-    var rest = t[3..];
-    const nl0 = std.mem.findScalar(u8, rest, '\n') orelse return error.Unterminated;
-    rest = rest[nl0 + 1 ..];
+    const nl0 = std.mem.findScalar(u8, t, '\n') orelse t.len;
+    // A Markdown thematic break such as ---- is not a frontmatter fence.
+    if (!std.mem.eql(u8, std.mem.trimEnd(u8, t[0..nl0], " \t\r"), "---")) return .{ .body = util.trimSpace(text) };
+    if (nl0 == t.len) return error.Unterminated;
+    const rest = t[nl0 + 1 ..];
     // the closing fence is a line that is exactly "---"
     var end: ?usize = null;
     var pos: usize = 0;
@@ -127,4 +128,35 @@ test parse {
     try std.testing.expectError(error.Unterminated, parse(a, "---\nname: x\n"));
     const l = try list(a, "[read, 'bash', ]");
     try std.testing.expectEqual(@as(usize, 2), l.len);
+}
+
+test "thematic break at the start is plain Markdown" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "----\nReview the patch.", "-----" }) |text| {
+        const d = try parse(a, text);
+        try std.testing.expectEqual(@as(usize, 0), d.fields.len);
+        try std.testing.expectEqualStrings(text, d.body);
+    }
+}
+
+test "a hyphen-prefixed line does not consume body text as metadata" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "--- not a fence\nname: this is body text\n---\nReview the patch.";
+    const d = try parse(arena.allocator(), text);
+    try std.testing.expectEqual(@as(usize, 0), d.fields.len);
+    try std.testing.expectEqualStrings(text, d.body);
+}
+
+test "complete opening fences keep CRLF, trailing whitespace and errors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try parse(a, "--- \t\r\nname: review\r\n--- \r\nReview the patch.");
+    try std.testing.expectEqualStrings("review", d.get("name").?);
+    try std.testing.expectEqualStrings("Review the patch.", d.body);
+    try std.testing.expectError(error.Unterminated, parse(a, "---"));
+    try std.testing.expectError(error.Unterminated, parse(a, "---\nname: review\n"));
 }

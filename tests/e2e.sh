@@ -1207,6 +1207,13 @@ mock f2 <<'EOF'
 EOF
 SCRIPT=f2; out=$(run "$W" --yolo -p "/greet Bob" 2>&1); rc=$?
 check "a custom command expands in the kernel" 'head -1 "$T/f2.rec" | grep -q "Say hello to Bob politely."' "$out"
+WPLAIN="$T/w-fm-plain"; mkdir -p "$WPLAIN/.oi/commands"
+printf -- '----\nReview $1 without frontmatter.\n' > "$WPLAIN/.oi/commands/plain.md"
+mock f2plain <<'EOF'
+{"text":"Reviewed."}
+EOF
+SCRIPT=f2plain; plain_out=$(OI_DB="$T/f2plain.db" run "$WPLAIN" --yolo -p "/plain patch" 2>&1); plain_rc=$?
+check "a plain Markdown command beginning with a thematic break expands" '[ $plain_rc -eq 0 ] && head -1 "$T/f2plain.rec" | grep -q "Review patch without frontmatter."' "$plain_out"
 check "skills are listed in the system prompt with their path" 'head -1 "$T/f2.rec" | grep -q "demo: Demonstrates skills for the e2e suite (.oi/skills/demo/SKILL.md)"'
 check "a skill loads with read" 'sed -n 2p "$T/f2.rec" | grep -q "Demo skill body"'
 # skills config (shared_roots, exclude) and `oi doctor` skill diagnostics
