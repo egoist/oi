@@ -1913,6 +1913,7 @@ impl Ui {
     }
 
     fn suspend_ui(mut self, k: kernel.Kernel, s: repl.Session) {
+        if str.eq(sys.os(), "windows") { self.set_hint("Windows cannot suspend programs"); return }
         self.screen_leave()
         self.tty.leave_raw()
         sys.suspend_self()
@@ -2086,6 +2087,9 @@ impl Ui {
         if str.eq(sys.os(), "macos") {
             var argv = StrVec.new(); argv.push("pbcopy")
             let _ = sys.exec_capture_stdin(argv, text)
+        } else if str.eq(sys.os(), "windows") {
+            // Windows Terminal takes the sequence above, the older console does not
+            if str.len(util.env_get(k.env, "WT_SESSION")) == 0 { clipboard.write_windows(text) }
         } else if str.len(util.env_get(k.env, "WAYLAND_DISPLAY")) > 0 {
             var argv = StrVec.new(); argv.push("wl-copy")
             let _ = sys.exec_capture_stdin(argv, text)
@@ -2338,14 +2342,14 @@ impl Ui {
         let _ = self.cur.text_w(bx, by + 1, "a coding agent in one native binary", scr.style_fg(scr.GRAY), bw)
         var row = by + 3
         var i: i64 = 0
-        while i < info_k.len() {
+        while i < info_k.len() && row < y + hh {
             let _ = self.cur.text(bx, row, info_k.get(i), scr.style_fg(scr.GRAY))
             let _ = self.cur.text_w(bx + 11, row, info_v.get(i), scr.default_style(), bw - 11)
             row += 1; i += 1
         }
         row += 1
         i = 0
-        while i < key_k.len() {
+        while i < key_k.len() && row < y + hh {
             let _ = self.cur.text(bx, row, key_k.get(i), scr.style_fg(scr.CYAN))
             let _ = self.cur.text_w(bx + 11, row, key_v.get(i), scr.style_fg(scr.GRAY), bw - 11)
             row += 1; i += 1

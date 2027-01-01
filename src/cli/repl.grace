@@ -122,7 +122,7 @@ pub const HELP_KEYS: str =
     "\n  shift+tab          cycle the permission mode: ask \u{2192} auto \u{2192} read-only" +
     "\n  ctrl+c             clear the draft \u{00b7} cancel a running turn \u{00b7} twice to exit" +
     "\n  esc esc            clear the draft, or cancel a running turn" +
-    "\n  ctrl+d             exit             ctrl+l   redraw             ctrl+z   suspend" +
+    "\n  ctrl+d             exit             ctrl+l   redraw             ctrl+z   suspend (not on Windows)" +
     "\n  typing during a turn queues the prompt for when it ends"
 
 fn effort_desc(level: str) -> str {
@@ -401,7 +401,7 @@ impl Session {
                 sb.push_str("  \x1b[36m" + pad_right("/" + sk.name + " [task]", 28) + "\x1b[0m skill: " + util.first_line(sk.description, 90) + "\n")
                 i += 1
             }
-            sb.push_str("  \x1b[2m@path attaches a file (@path:10-20 a range); ctrl+v pastes an image\x1b[0m\n")
+            sb.push_str("  \x1b[2m@path attaches a file (@path:10-20 a range); " + (if str.eq(sys.os(), "windows") { "alt+v" } else { "ctrl+v" }) + " pastes an image\x1b[0m\n")
             sb.push_str("\x1b[1mkeys\x1b[0m\x1b[2m" + HELP_KEYS + "\x1b[0m\n")
         } else if str.eq(cname, "shells") {
             if str.starts_with(rest_after_first, "kill") {

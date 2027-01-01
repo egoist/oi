@@ -199,6 +199,7 @@ impl KeyReader {
         if b1 == 98 { self.take_front(2); return key_simple(KEY_WORD_LEFT) }   // 'b'
         if b1 == 102 { self.take_front(2); return key_simple(KEY_WORD_RIGHT) } // 'f'
         if b1 == 100 { self.take_front(2); return key_simple(KEY_WORD_DELETE) } // 'd'
+        if b1 == 118 { self.take_front(2); return key_simple(KEY_CTRL_V) }     // 'v': Windows Terminal keeps ctrl+v
         self.take_front(1)
         key_simple(KEY_ESC)
     }
@@ -491,4 +492,7 @@ test "keys csi, kitty u, mouse, and paste" {
     assert(k5.kind == KEY_WHEEL_UP && k5.x == 9 && k5.y == 4)
     let k6 = kr.next_buffered()
     assert(k6.kind == KEY_PASTE && str.eq(k6.paste, "hello\nworld"))
+    kr.feed("\x1bv")
+    let k7 = kr.next_buffered()
+    assert(k7.kind == KEY_CTRL_V)
 }

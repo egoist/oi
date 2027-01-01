@@ -15,6 +15,7 @@ fn run_capture(argv: StrVec) -> Bytes {
     cmd.stdin(sys.STDIO_NULL)
     cmd.stdout(sys.STDIO_PIPE)
     cmd.stderr(sys.STDIO_NULL)
+    cmd.new_session(str.eq(sys.os(), "windows")) // keeps PowerShell away from our console
     var ch = cmd.spawn()
     if !ch.is_valid() { return Bytes.new() }
     var out = Bytes.new()
@@ -52,8 +53,35 @@ fn decode_hex(s: str) -> Bytes {
     out
 }
 
+fn powershell(script: str) -> StrVec {
+    var argv = StrVec.new()
+    argv.push("powershell.exe"); argv.push("-NoProfile"); argv.push("-NonInteractive"); argv.push("-STA"); argv.push("-Command"); argv.push(script)
+    argv
+}
+
+/// Copies `text` in a Windows console that does not take it from an escape sequence.
+pub fn write_windows(text: str) {
+    var cmd = sys.Command.from_argv(powershell("[Console]::InputEncoding = New-Object Text.UTF8Encoding \$false; Set-Clipboard -Value ([Console]::In.ReadToEnd())"))
+    cmd.stdin(sys.STDIO_PIPE)
+    cmd.stdout(sys.STDIO_NULL)
+    cmd.stderr(sys.STDIO_NULL)
+    cmd.new_session(true) // it changes the code page of its console, which must not be ours
+    var ch = cmd.spawn()
+    if !ch.is_valid() { return }
+    let _ = ch.write_stdin(text)
+    ch.close_stdin()
+    let _ = ch.wait()
+    ch.close_pipes()
+}
+
 pub fn read_image(env: Dict) -> Bytes {
     let os = sys.os()
+    if str.eq(os, "windows") {
+        let b64 = run_capture(powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \$i = [Windows.Forms.Clipboard]::GetImage(); if (\$i) { \$m = New-Object IO.MemoryStream; \$i.Save(\$m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String(\$m.ToArray()) }")).to_str()
+        let bytes = enc.base64_decode(util.trim_space(b64))
+        if media.sniff_image(bytes) != media.FMT_NONE { return bytes }
+        return Bytes.new()
+    }
     if str.eq(os, "macos") {
         var argv = StrVec.new()
         argv.push("osascript"); argv.push("-e"); argv.push("the clipboard as \u{00AB}class PNGf\u{00BB}")

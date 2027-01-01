@@ -44,7 +44,7 @@ oi doctor                       # check sandbox, model and credentials
 In the UI:
 
 - `/` opens the command menu. `/help` lists every command and key.
-- `@` attaches a file or folder. Ctrl+V pastes an image.
+- `@` attaches a file or folder. Ctrl+V (Alt+V on Windows) pastes an image.
 - Shift+Tab cycles the permission mode. Approval prompts take one key: `y` allow, `a` always allow, `n` deny.
 - Esc twice cancels the running turn. Ctrl+D exits.
 - Alt+Enter or Ctrl+J inserts a newline.

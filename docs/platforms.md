@@ -11,7 +11,8 @@ On Linux and macOS, the `bash` tool uses `OI_SHELL` if set, otherwise `bash` fro
 - The `bash` tool uses Git for Windows' bash if installed (or `OI_SHELL`), otherwise PowerShell.
 - **There is no sandbox.** `sandbox: "require"` refuses to run shell commands or MCP servers, and the `explore` agent has no shell.
 - Config and data live in `%USERPROFILE%\.config\oi` and `%USERPROFILE%\.local\share\oi`.
-- Ctrl+Z does not suspend.
+- Commands cannot ask for input in your console, for example for an ssh password.
+- Ctrl+Z does not suspend. Alt+V pastes an image, as Windows Terminal uses Ctrl+V itself.
 
 ## Limitations
 

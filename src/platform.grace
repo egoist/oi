@@ -107,7 +107,22 @@ pub fn shell_name(env: Dict) -> str with fs.Read {
     "sh"
 }
 
-pub fn shell_argv(env: Dict, cmd: str) -> StrVec with fs.Read {
+// Windows gives every command a console of its own, in the system's code page. This makes
+// cmd, PowerShell and .NET programs in it print UTF-8. On the same line, so line numbers in
+// error messages stay right.
+const PS_UTF8: str = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding \$false; "
+const SH_UTF8: str = "chcp.com 65001 >/dev/null 2>&1; "
+
+fn utf8_command(env: Dict, cmd: str) -> str with fs.Read {
+    if !str.eq(sys.os(), "windows") { return util.str_clone(cmd) }
+    let name = str.to_lower(shell_name(env))
+    if str.starts_with(name, "powershell") || str.starts_with(name, "pwsh") { return PS_UTF8 + cmd }
+    if str.starts_with(name, "bash") || str.eq(name, "sh") || str.eq(name, "zsh") { return SH_UTF8 + cmd }
+    util.str_clone(cmd)
+}
+
+pub fn shell_argv(env: Dict, command: str) -> StrVec with fs.Read {
+    let cmd = utf8_command(env, command)
     var out = StrVec.new()
     let custom = util.env_get(env, "OI_SHELL")
     if str.len(custom) > 0 {
