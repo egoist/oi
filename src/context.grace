@@ -873,6 +873,15 @@ impl MsgBuilder {
         }
     }
 
+    /// Adds a user text block after everything else. Calls without a result get one first.
+    fn ask(mut self, text: str) {
+        self.flush_pending()
+        self.flush_additions()
+        var blks = StrVec.new()
+        blks.push(text_block_json(text))
+        self.push_blocks("user", blks, false)
+    }
+
     pub fn total_tokens(self) -> i64 {
         self.msgs.len() * 4 + self.block_tokens
     }
@@ -958,6 +967,19 @@ pub struct BuiltContext {
 
 /// Reconstructs canonical JSON messages AND computes exact `messages_tokens` in a single pass.
 pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
+    var b = builder_for(path)
+    let j = b.finish_json()
+    BuiltContext { json: j, tokens: b.total_tokens() }
+}
+
+/// The messages of `path` with the user text `question` at the end (used by cached compaction).
+pub fn build_messages_asking(path: store.EventList, question: str) -> str {
+    var b = builder_for(path)
+    b.ask(question)
+    b.finish_json()
+}
+
+fn builder_for(path: store.EventList) -> MsgBuilder {
     var b = MsgBuilder.new()
     let vis = visible(path)
     if !vis.has_compaction {
@@ -967,8 +989,7 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
             b.append_event(path.kinds.get(i), pay_text)
             i += 1
         }
-        let j = b.finish_json()
-        return BuiltContext { json: j, tokens: b.total_tokens() }
+        return b
     }
     let pay_text = path.payloads.get(vis.compaction) // named, so that Grace frees it
     let sum_txt = render_summary(pay_text)
@@ -998,8 +1019,7 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
         }
         i += 1
     }
-    let j = b.finish_json()
-    BuiltContext { json: j, tokens: b.total_tokens() }
+    b
 }
 
 /// Reconstructs the canonical (Anthropic-shaped) JSON message array for a root-to-head path.
@@ -1008,56 +1028,6 @@ pub fn build_messages(path: store.EventList) -> str {
     let j = util.str_clone(bc.json) // a local that Grace frees, unlike the field
     util.release(bc.json)
     j
-}
-
-/// Appends a user text block to an already-built canonical messages JSON array (used by cached compaction).
-pub fn append_user_message_json(msgs_json: str, text: str) -> str {
-    let doc = json.parse(msgs_json)
-    if !doc.is_valid() || doc.root_kind() != json_util.J_ARRAY {
-        return "[{\"role\":\"user\",\"content\":[" + text_block_json(text) + "]}]"
-    }
-    let n = doc.node_len(0)
-    if n == 0 {
-        return "[{\"role\":\"user\",\"content\":[" + text_block_json(text) + "]}]"
-    }
-    var items = json_util.arr_raw_items(doc, 0)
-    let tb = text_block_json(text)
-    // Check trailing system message: keep trailing _tool_additions last
-    var trailing_sys = ""
-    if items.len() > 0 {
-        let last_doc = json.parse(items.get(items.len() - 1))
-        if last_doc.is_valid() && str.eq(last_doc.obj_get_str(0, "role"), "system") {
-            trailing_sys = items.get(items.len() - 1)
-            let _ = items.pop()
-        }
-    }
-    var merged = false
-    if items.len() > 0 {
-        let ld = json.parse(items.get(items.len() - 1))
-        if ld.is_valid() && str.eq(ld.obj_get_str(0, "role"), "user") {
-            let ci = ld.obj_find(0, "content")
-            if ci >= 0 && ld.node_kind(ci) == json_util.J_ARRAY {
-                let raw_c = json_util.node_raw(ld, ci)
-                let new_c = if str.len(raw_c) <= 2 { "[" + tb + "]" } else { str.slice(raw_c, 0, str.len(raw_c) - 1) + "," + tb + "]" }
-                items.set(items.len() - 1, "{\"role\":\"user\",\"content\":" + new_c + "}")
-                merged = true
-            }
-        }
-    }
-    if !merged {
-        items.push("{\"role\":\"user\",\"content\":[" + tb + "]}")
-    }
-    if str.len(trailing_sys) > 0 { items.push(trailing_sys) }
-    var sb = StringBuilder.new()
-    sb.push_byte(91)
-    var i: i64 = 0
-    while i < items.len() {
-        if i > 0 { sb.push_byte(44) }
-        sb.push_str(items.get(i))
-        i += 1
-    }
-    sb.push_byte(93)
-    sb.finish()
 }
 
 pub fn context_used(path: store.EventList) -> i64 {

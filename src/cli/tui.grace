@@ -976,6 +976,7 @@ struct Ui {
     foot_pick: bool,
     cur: scr.ScreenBuf,
     prev: scr.ScreenBuf,
+    first_rows: Vec[i64], // see layout_transcript
     redraw: bool,
     cursor: scr.Cursor,
     last_draw: i64,
@@ -1181,6 +1182,7 @@ impl Ui {
             self.entries[ei].stream_width = -1
             let vis = self.entries[ei].cache.visible_count()
             self.entries[ei].cache.shrink_rows(vis)
+            self.entries[ei].cache.compact()
             self.entries[ei].cache_w = width
             self.entries[ei].cache_ver = ver
             self.entries[ei].cache_detail = detail_i
@@ -1266,22 +1268,38 @@ impl Ui {
 
         let vis = self.entries[ei].cache.visible_count()
         self.entries[ei].cache.shrink_rows(vis)
+        self.entries[ei].cache.compact()
         self.entries[ei].cache_w = width
         self.entries[ei].cache_ver = ver
         self.entries[ei].cache_detail = detail_i
     }
 
-    fn build_transcript_rows(mut self, w: i64) -> scr.LayoutRows {
-        var all = scr.LayoutRows.new()
+    /// Lays out every entry for width `w` and returns the number of rows they take;
+    /// `first_rows` gets the row each entry starts at.
+    fn layout_transcript(mut self, w: i64) -> i64 {
+        self.first_rows.clear()
+        var total: i64 = 0
         var i: i64 = 0
         while i < self.entries.len() {
-            if self.entries[i].gap && i > 0 { all.push_blank_row() }
+            if self.entries[i].gap && i > 0 { total += 1 }
             self.render_entry_rows(i, w)
-            let vis = self.entries[i].cache.visible_count()
-            all.append_from(self.entries[i].cache, vis)
+            self.first_rows.push(total)
+            total += self.entries[i].cache.visible_count()
             i += 1
         }
-        all
+        total
+    }
+
+    /// The entry that transcript row `ri` belongs to, or -1 for the blank row between two.
+    fn entry_at_row(self, ri: i64) -> i64 {
+        var lo: i64 = 0
+        var hi = self.first_rows.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self.first_rows[mid] <= ri { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 || ri - self.first_rows[lo - 1] >= self.entries[lo - 1].cache.visible_count() { return -1 }
+        lo - 1
     }
 
     fn load_transcript(mut self, mut k: kernel.Kernel, sid: str) {
@@ -2050,8 +2068,8 @@ impl Ui {
     }
 
     fn copy_selection(mut self, k: kernel.Kernel) {
-        let rows = self.build_transcript_rows(self.tr.w)
-        if rows.row_count() == 0 { return }
+        let total = self.layout_transcript(self.tr.w)
+        if total == 0 { return }
         var a_r = self.sel_a_row; var a_c = self.sel_a_col
         var b_r = self.sel_b_row; var b_c = self.sel_b_col
         if b_r < a_r || (b_r == a_r && b_c < a_c) {
@@ -2060,10 +2078,11 @@ impl Ui {
         }
         var out = StringBuilder.new()
         var ri = if a_r > 0 { a_r } else { 0 }
-        let last = if b_r < rows.row_count() - 1 { b_r } else { rows.row_count() - 1 }
+        let last = if b_r < total - 1 { b_r } else { total - 1 }
         while ri <= last {
-            let st = rows.starts[ri]
-            let ln = rows.lens[ri]
+            let ei = self.entry_at_row(ri)
+            let er = if ei >= 0 { ri - self.first_rows[ei] } else { 0 }
+            let ln = if ei >= 0 { self.entries[ei].cache.row_len(er) } else { 0 }
             var c0 = if ri == a_r { a_c } else { 0 }
             if c0 < 0 { c0 = 0 }
             var c1 = if ri == b_r { b_c + 1 } else { ln }
@@ -2071,7 +2090,7 @@ impl Ui {
             var line = StringBuilder.new()
             var cx = c0
             while cx < c1 {
-                let r = rows.cells[st + cx].r
+                let r = self.entries[ei].cache.rune_at(er, cx)
                 if r != 0 { scr.push_rune(mut line, r) }
                 cx += 1
             }
@@ -2137,8 +2156,8 @@ impl Ui {
         let cols = if sz.cols > 0 { sz.cols } else { 80 }
         let rows = if sz.rows > 0 { sz.rows } else { 24 }
         if cols != self.cur.w || rows != self.cur.h || self.redraw {
-            self.cur.resize(cols, rows, scr.blank_cell())
-            self.prev.resize(cols, rows, scr.invalid_cell())
+            self.cur.resize(cols, rows, 32)
+            self.prev.resize(cols, rows, scr.RUNE_INVALID)
             self.tty.write("\x1b[0m\x1b[2J")
             self.redraw = false
         } else {
@@ -2258,8 +2277,7 @@ impl Ui {
             self.draw_welcome(k, x, y, w, hh)
             return
         }
-        let rows = self.build_transcript_rows(w)
-        let total = rows.row_count()
+        let total = self.layout_transcript(w)
         if self.scroll > 0 && total > self.last_total { self.scroll += total - self.last_total }
         self.last_total = total
         let max_scroll = if total - hh > 0 { total - hh } else { 0 }
@@ -2270,7 +2288,8 @@ impl Ui {
         let shown = if hh < total - start { hh } else { total - start }
         var i: i64 = 0
         while i < shown {
-            self.cur.draw_layout_row(x, y + i, rows, start + i, w)
+            let ei = self.entry_at_row(start + i)
+            if ei >= 0 { self.cur.draw_layout_row(x, y + i, self.entries[ei].cache, start + i - self.first_rows[ei], w) }
             i += 1
         }
         if self.sel_on {
@@ -2285,7 +2304,8 @@ impl Ui {
                 let ri = start + i
                 if ri >= a_r && ri <= b_r {
                     let c0 = if ri == a_r { a_c } else { 0 }
-                    let rlen = rows.lens[ri]
+                    let ei = self.entry_at_row(ri)
+                    let rlen = if ei >= 0 { self.entries[ei].cache.row_len(ri - self.first_rows[ei]) } else { 0 }
                     let c1 = if ri == b_r { b_c + 1 } else if rlen > 1 { rlen } else { 1 }
                     var cx = if c0 > 0 { c0 } else { 0 }
                     let lim = if c1 < w { c1 } else { w }
@@ -2563,6 +2583,7 @@ pub fn run(mut k: kernel.Kernel, mut s: repl.Session, opts: Options) -> i64 with
         foot_pick: false,
         cur: scr.ScreenBuf.new(),
         prev: scr.ScreenBuf.new(),
+        first_rows: Vec.new(),
         redraw: true,
         cursor: scr.no_cursor(),
         last_draw: 0,

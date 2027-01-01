@@ -4,6 +4,7 @@
 //! WAL mode, `sqlite3` CLI interoperable). Fast-path skips schema DDL when an existing
 //! database is already at v4, and initializes new databases in a single transaction.
 
+use __mem
 use std.str
 use std.sys
 use std.fs
@@ -188,6 +189,31 @@ pub fn empty_session_list() -> SessionList {
         titles: StrVec.new(), n_eventss: Vec.new(), parent_sessions: StrVec.new(),
         spawn_events: StrVec.new(), agents: StrVec.new(),
     }
+}
+
+/// Frees a list that Grace does not free, because it was in a struct field.
+pub fn release_events(list: EventList) {
+    let box = __mem.ptr_of(list)
+    var columns = (box as EventList)
+    release_columns(mut columns)
+    util.release_box(box)
+}
+
+fn own_strs(take v: StrVec) -> StrVec { v }
+fn own_ints(take v: Vec[i64]) -> Vec[i64] { v }
+
+// Grace frees what it takes out of a struct
+fn release_columns(mut l: EventList) {
+    let _a = own_strs(take l.ids); l.ids = 0 as StrVec
+    let _b = own_strs(take l.parent_ids); l.parent_ids = 0 as StrVec
+    let _c = own_strs(take l.session_ids); l.session_ids = 0 as StrVec
+    let _d = own_ints(take l.ts_nss); l.ts_nss = 0 as Vec[i64]
+    let _e = own_strs(take l.kinds); l.kinds = 0 as StrVec
+    let _f = own_strs(take l.plugin_ids); l.plugin_ids = 0 as StrVec
+    let _g = own_ints(take l.tokens_ins); l.tokens_ins = 0 as Vec[i64]
+    let _h = own_ints(take l.tokens_outs); l.tokens_outs = 0 as Vec[i64]
+    let _i = own_ints(take l.tainteds); l.tainteds = 0 as Vec[i64]
+    let _j = own_strs(take l.payloads); l.payloads = 0 as StrVec
 }
 
 impl EventList {

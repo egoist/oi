@@ -1140,7 +1140,7 @@ impl Kernel {
             u.depth = s.depth
         }
         self.emit(u)
-        engine_types.release_update(u)
+        engine_types.release_new_update(u)
     }
 
     pub fn notice_for(mut self, scope_id: i64, msg: str) {
@@ -1154,6 +1154,7 @@ impl Kernel {
         u.session_id = util.str_clone(sid)
         u.text = util.str_clone(msg)
         self.emit(u)
+        engine_types.release_new_update(u)
     }
 
     pub fn emit_error(mut self, sid: str, msg: str) {
@@ -1162,6 +1163,7 @@ impl Kernel {
         u.text = util.str_clone(msg)
         u.is_error = true
         self.emit(u)
+        engine_types.release_new_update(u)
     }
 
     pub fn ask_pending(self) -> bool {
@@ -2130,7 +2132,7 @@ impl Kernel {
         }
         let anc = context.anchored(path)
         let est = if anc >= 0 { anc } else { context.tokens_of(str.len(sys_p) + str.len(tools_j)) + bc.tokens }
-        self.turns[ti].path.clear()
+        store.release_events(self.turns[ti].path)
         self.turns[ti].path = path
         util.release(self.turns[ti].messages_json)
         self.turns[ti].messages_json = bc.json
@@ -2144,6 +2146,10 @@ impl Kernel {
             self.turns[ti].has_step_cache = false
             self.turns[ti].built_ev_count = 0
             self.turns[ti].built_last_id = ""
+            // The summary needs room for another copy of the conversation
+            util.release(self.turns[ti].messages_json)
+            self.turns[ti].messages_json = ""
+            self.turns[ti].msg_builder = context.MsgBuilder.new()
             self.turn_start_compaction(tid, context.COMPACT_CACHED)
             return
         }
@@ -2306,7 +2312,7 @@ impl Kernel {
         var inp_est = estimate
         if mode == context.COMPACT_CACHED {
             system = self.system_prompt_for(scope_id)
-            msgs_json = context.append_user_message_json(context.build_messages(path), instr_s)
+            msgs_json = context.build_messages_asking(path, instr_s)
             tools_json = self.active_tools_json(scope_id, path)
         } else {
             let vis = context.visible(path)
@@ -2358,7 +2364,7 @@ impl Kernel {
                 return
             }
             let est = self.estimate_input(sc, p)
-            self.turns[ti].path.clear()
+            store.release_events(self.turns[ti].path)
             self.turns[ti].path = p
             self.turns[ti].estimate = est
         }
@@ -2449,7 +2455,7 @@ impl Kernel {
         }
         let p2 = self.store.head_path(s.sid)
         let e2 = self.estimate_input(sc, p2)
-        self.turns[ti].path.clear()
+        store.release_events(self.turns[ti].path)
         self.turns[ti].path = p2
         self.turns[ti].estimate = e2
         self.turns[ti].has_step_cache = false
@@ -2558,6 +2564,8 @@ impl Kernel {
             input_estimate: self.turns[ti].estimate,
         }
         self.start_llm_request(tid, take req, true, engine_types.COMP_MODEL_DONE)
+        // Building a request takes several times its size. Nothing needs that while the model answers.
+        sys.release_memory()
     }
 
     fn record_assistant(mut self, scope_id: i64, res: wire_common.LlmResult, message_id: str) -> bool {
@@ -3034,7 +3042,8 @@ impl Kernel {
         self.turns[ti].tools_json = ""
         self.turns[ti].cached_sys_prompt = ""
         self.turns[ti].cached_tools_json = ""
-        self.turns[ti].path.clear()
+        store.release_events(self.turns[ti].path)
+        self.turns[ti].path = store.empty_event_list()
         self.turns[ti].msg_builder = context.MsgBuilder.new()
     }
 

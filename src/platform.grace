@@ -65,6 +65,13 @@ fn find_windows_bash(env: Dict) -> str with fs.Read {
     ""
 }
 
+fn find_on_path(env: Dict, name: str) -> str with fs.Read {
+    let path_env = util.env_get(env, "PATH")
+    let found = find_in_path(path_env, name)
+    util.release(path_env)
+    found
+}
+
 pub fn shell_path(env: Dict) -> str with fs.Read {
     let custom = util.env_get(env, "OI_SHELL")
     if str.len(custom) > 0 { return custom }
@@ -73,11 +80,10 @@ pub fn shell_path(env: Dict) -> str with fs.Read {
         if str.len(wb) > 0 { return wb }
         return "powershell.exe"
     }
-    let path_env = util.env_get(env, "PATH")
-    let b = find_in_path(path_env, "bash")
+    let b = find_on_path(env, "bash")
     if str.len(b) > 0 { return b }
     if fs.is_executable("/bin/bash") { return "/bin/bash" }
-    let s = find_in_path(path_env, "sh")
+    let s = find_on_path(env, "sh")
     if str.len(s) > 0 { return s }
     if fs.is_executable("/bin/sh") { return "/bin/sh" }
     "sh"

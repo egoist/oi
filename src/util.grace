@@ -89,8 +89,11 @@ pub fn str_clone(s: str) -> str {
 /// hand. Nothing else may still hold `s`, and it must not be a local that Grace frees itself
 /// (one set from a call that always returns a new string): a second free traps on the first
 /// run. Literals are left alone.
-pub fn release(s: str) {
-    let p = __mem.ptr_of(s)
+pub fn release(s: str) { release_box(__mem.ptr_of(s)) }
+
+/// Like `release`, for a struct that Grace does not free because it holds literals.
+/// `p` is its `__mem.ptr_of`.
+pub fn release_box(p: i64) {
     if p == 0 { return }
     // Every heap block starts with "GRACESLB", "GRACEMED" or "GRACEMMP"
     let kind = __mem.load_i64(p, -16)

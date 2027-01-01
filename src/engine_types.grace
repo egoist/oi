@@ -2,6 +2,7 @@
 //! client Updates (C ABI enum values), Approvals, TurnResult, ResolvedTool,
 //! PlaneAction (upward host requests), and thread-safe CompletionQueue.
 
+use __mem
 use std.str
 use std.sync.{Mutex, Semaphore, Shared}
 use std.collections.{Dict}
@@ -70,6 +71,12 @@ pub fn release_update(u: Update) {
     util.release(u.root_session_id)
     util.release(u.message_id)
     util.release(u.raw)
+}
+
+/// Same for one made with `empty_update`, which Grace does not free because it holds literals.
+pub fn release_new_update(u: Update) {
+    release_update(u)
+    util.release_box(__mem.ptr_of(u))
 }
 
 pub fn empty_update(kind: i64) -> Update {
