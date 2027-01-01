@@ -95,6 +95,50 @@ pub fn cut_utf8(s: str, max_bytes: i64) -> str {
     str.slice(s, 0, cut)
 }
 
+/// Length of the well-formed UTF-8 sequence starting at `i`, or `0` if there is none there.
+fn utf8_len_at(s: str, i: i64) -> i64 {
+    let n = str.len(s)
+    let b0 = str.byte_at(s, i) & 255
+    if b0 < 0x80 { return 1 }
+    let need = if b0 >= 0xC2 && b0 <= 0xDF { 2 }
+               else if b0 >= 0xE0 && b0 <= 0xEF { 3 }
+               else if b0 >= 0xF0 && b0 <= 0xF4 { 4 }
+               else { 0 }
+    if need == 0 || i + need > n { return 0 }
+    var k: i64 = 1
+    while k < need {
+        if !is_continuation(str.byte_at(s, i + k)) { return 0 }
+        k += 1
+    }
+    // Overlong forms, UTF-16 surrogates, and code points past U+10FFFF
+    let b1 = str.byte_at(s, i + 1) & 255
+    if b0 == 0xE0 && b1 < 0xA0 { return 0 }
+    if b0 == 0xED && b1 >= 0xA0 { return 0 }
+    if b0 == 0xF0 && b1 < 0x90 { return 0 }
+    if b0 == 0xF4 && b1 > 0x8F { return 0 }
+    need
+}
+
+/// `s` with every byte that is not part of well-formed UTF-8 replaced by U+FFFD.
+/// Command output can hold any bytes, but JSON (and so every provider API) must be UTF-8.
+pub fn valid_utf8(s: str) -> str {
+    if str.is_valid_utf8(s) { return str_clone(s) }
+    let n = str.len(s)
+    var sb = StringBuilder.with_capacity(n + 64)
+    var start: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        let l = utf8_len_at(s, i)
+        if l > 0 { i += l; continue }
+        if i > start { sb.push_str(str.slice(s, start, i)) }
+        sb.push_str("\u{FFFD}")
+        i += 1
+        start = i
+    }
+    if start < n { sb.push_str(str.slice(s, start, n)) }
+    sb.finish()
+}
+
 /// Keeps head and tail of an oversized string so both echo and final error lines stay visible.
 pub fn truncate_middle(s: str, max_bytes: i64) -> str {
     let n = str.len(s)
@@ -671,6 +715,12 @@ test "util helpers" {
     assert(str.eq(human_tokens(1_200_000), "1.2M"))
     assert(str.eq(first_line("héllo\nworld", 10), "héllo"))
     assert(str.eq(first_line("héllo", 2), "h"))
+    let b7 = str.from_byte(0xB7)
+    assert(str.eq(valid_utf8("h\u{E9}llo \u{1F600}"), "h\u{E9}llo \u{1F600}"))
+    assert(str.eq(valid_utf8("model " + b7 + " capped \u{2014}" + b7), "model \u{FFFD} capped \u{2014}\u{FFFD}"))
+    // a cut-off sequence, and a UTF-16 surrogate encoded as three bytes
+    assert(str.eq(valid_utf8("a" + str.from_byte(0xE2) + str.from_byte(0x80)), "a\u{FFFD}\u{FFFD}"))
+    assert(str.eq(valid_utf8(str.from_byte(0xED) + str.from_byte(0xA0) + str.from_byte(0x80) + "z"), "\u{FFFD}\u{FFFD}\u{FFFD}z"))
     assert(str.eq(resolve_path("/a/b", "../c/./d"), "/a/c/d"))
     assert(str.eq(dirname("/a/b/c"), "/a/b"))
     assert(str.eq(basename("/a/b/c/"), "c"))

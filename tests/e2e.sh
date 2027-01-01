@@ -267,6 +267,33 @@ tc = [m for m in msgs if m.get("tool_calls")][0]["tool_calls"][0]["id"]
 assert [m for m in msgs if m["role"] == "tool"][0]["tool_call_id"] == tc
 EOF
 
+section "Providers · tool output that is not UTF-8"
+mock u1 <<'EOF'
+{"tool":"bash","input":{"command":"printf 'for this model \\267 capped\\n'"}}
+{"text":"Done."}
+EOF
+SCRIPT=u1; out=$(OI_DB="$T/u.db" run "$WA" --yolo -p "dump it" 2>&1); rc=$?
+python3 - "$T/u1.rec" "$T/u.db" <<'EOF' && ok "invalid bytes become U+FFFD in the request and the stored result" || bad "invalid bytes in tool output" "$out"
+import json, sqlite3, sys
+body = open(sys.argv[1], "rb").read().decode().splitlines()[1]
+assert "for this model \ufffd capped" in json.loads(body)["messages"][-1]["content"][0]["content"]
+p, = sqlite3.connect(sys.argv[2]).execute("select payload from events where kind='tool_result'").fetchone()
+assert "for this model \ufffd capped" in json.loads(p)["content"]
+EOF
+# a session saved by an older oi still holds the raw byte; the stand-in rejects a body that is not UTF-8
+python3 - "$T/u.db" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+n = db.execute("update events set payload = cast(replace(cast(payload as blob), x'efbfbd', x'b7') as text) where kind='tool_result'").rowcount
+assert n == 1
+db.commit()
+EOF
+: > "$T/fake.log"; rcs=""
+for m in fr/gpt-x fg/gem-x fc/chat-x anthropic/claude-opus-5-5; do
+  out=$(cd "$WA" && OI_DB="$T/u.db" OI_OFFLINE=1 ANTHROPIC_BASE_URL="http://127.0.0.1:$APORT" ANTHROPIC_API_KEY=sk-test-fake-key-000000 timeout 60 "$OI" --yolo -c -m $m -p "continue on $m" 2>&1); rcs="$rcs$?"
+done
+check "a session already holding invalid bytes resumes on every wire API" '[ "$rcs" = 0000 ] && [ "$(grep -c "for this model .ufffd capped" "$T/fake.log")" -ge 4 ]' "$rcs $out"
+
 section "Providers · OpenCode Zen free tier, catalog"
 : > "$T/fake.log"
 out=$(cd "$WA" && env -u OPENCODE_API_KEY OI_DB="$T/z.db" OI_OFFLINE=1 timeout 60 "$OI" --yolo -m opencode/free-x -p "hi" 2>&1)

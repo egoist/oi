@@ -406,6 +406,8 @@ pub fn build_wire_request(
             }
         }
     }
+    // One stray byte in stored history would make the provider reject every later request
+    wreq.body = util.valid_utf8(wreq.body)
     wreq
 }
 

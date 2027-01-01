@@ -263,7 +263,7 @@ fn read_event_row(rows: SqliteRows, r: i64) -> Event {
         tokens_in: rows.i64(r, 6),
         tokens_out: rows.i64(r, 7),
         tainted: rows.i64(r, 8) != 0,
-        payload: rows.str(r, 9),
+        payload: util.valid_utf8(rows.str(r, 9)), // events saved by oi <= 0.2.0 can hold raw bytes
     }
 }
 
@@ -280,7 +280,7 @@ fn read_event_list(rows: SqliteRows) -> EventList {
         out.tokens_ins.push(rows.i64(r, 6))
         out.tokens_outs.push(rows.i64(r, 7))
         out.tainteds.push(rows.i64(r, 8))
-        out.payloads.push(rows.str(r, 9))
+        out.payloads.push(util.valid_utf8(rows.str(r, 9)))
         r += 1
     }
     out

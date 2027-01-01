@@ -3831,7 +3831,7 @@ impl Kernel {
         self.calls[ci].active = false
 
         let sid = util.str_clone(self.scopes.scopes[sc].sid)
-        var content = self.secrets.redact(raw_content)
+        var content = self.secrets.redact(util.valid_utf8(raw_content))
         var note = ""
         if !self.cfg.no_save && origin == engine_types.ORIG_LOOP && str.len(content) > tools.MAX_OUTPUT {
             let sp = spill.spill(self.cfg.data_dir, sid, call_id, name, content)
