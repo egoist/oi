@@ -155,10 +155,13 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
     SensitiveMatcher { sfs: sfs, home: util.str_clone(home), homes: homes, home_dirs: hdirs, links: links, twins: twins }
 }
 
+const ANY_TWIN = "*" // in `twins`: some guarded files were not looked at, so any hard link may be one
+
 // Each guarded place has its own limit, so a large one does not leave the next unread
 fn add_twins(mut twins: StrVec, p: str) with fs.Read {
-    var left: i64 = 2000
+    var left: i64 = 20000
     push_twins(mut twins, mut left, p, 0)
+    if left <= 0 { push_unique(mut twins, ANY_TWIN) }
 }
 
 /// Collects the files at or below `p` that have a second hard link. `left` bounds the work.
@@ -169,7 +172,7 @@ fn push_twins(mut twins: StrVec, mut left: i64, p: str, depth: i64) with fs.Read
         if fs.link_count(p) > 1 { push_unique(mut twins, fs.file_id(p)) }
         return
     }
-    if depth > 16 { return }
+    if depth > 16 { left = 0; return }
     let entries = fs.read_dir_entries(p)
     var i: i64 = 0
     while i < entries.len() { push_twins(mut twins, mut left, util.path_join(p, entries.name(i)), depth + 1); i += 1 }
@@ -177,7 +180,8 @@ fn push_twins(mut twins: StrVec, mut left: i64, p: str, depth: i64) with fs.Read
 
 /// `is_sensitive_fast`, and whether the file at `abs` is a guarded one under another name.
 pub fn is_guarded(m: SensitiveMatcher, abs: str) -> bool with fs.Read {
-    is_sensitive_fast(m, abs) || (m.twins.len() > 0 && util.strvec_contains(m.twins, fs.file_id(abs)))
+    is_sensitive_fast(m, abs) || (m.twins.len() > 0 && has_twin(abs) &&
+        (util.strvec_contains(m.twins, ANY_TWIN) || util.strvec_contains(m.twins, fs.file_id(abs))))
 }
 
 fn push_link(mut links: StrVec, homes: StrVec, hdirs: StrVec, target: str) {

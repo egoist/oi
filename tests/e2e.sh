@@ -650,6 +650,10 @@ rm -rf "$L/w/twin" "$L/real/.ssh/1"
 mkdir -p "$L/real/.ssh/many" "$L/real/.kube"; (cd "$L/real/.ssh/many" && seq 2100 | xargs touch)
 echo SEKRIT > "$L/real/.kube/token"; ln "$L/real/.kube/token" "$L/w/twin"
 hidden "a hard link to a credential file, with a crowded ~/.ssh" home read '{"path":"twin"}'
+ln -f "$L/real/.ssh/cfg" "$L/w/twin"
+hidden "a hard link to a key in a crowded ~/.ssh" home read '{"path":"twin"}'
+(cd "$L/real/.ssh/many" && seq 20100 | xargs touch)
+hidden "a hard link to a key, with more files in ~/.ssh than oi looks at" home read '{"path":"twin"}'
 rm -rf "$L/w/twin" "$L/real/.ssh/many" "$L/real/.kube"
 linked_call loop write '{"path":"~/work/a","content":"x"}' > /dev/null
 check "a credential directory linked to HOME does not lock HOME" '[ -s "$L/loop/work/a" ]'
