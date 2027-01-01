@@ -895,10 +895,10 @@ SCRIPT=ti; out=$(run "$W" -p "$(printf 'the login page crashes\nwhen the email i
 check "a small model names the session" '[ "$(sq "select title from sessions where cwd='"'"'$W'"'"'")" = "Fix login crash on empty email" ]' "$out"
 python3 - "$T/ti.rec" <<'EOF' && ok "title request: small model, first message only, no tools" || bad "title request shape"
 import json,sys
-r=json.loads(open(sys.argv[1]).readline())
+# sent alongside the turn's own request, in either order
+r,=[r for r in map(json.loads,open(sys.argv[1])) if "You name conversations" in r["system"][0]["text"]]
 assert r["model"]=="claude-haiku-5-5" and r["max_tokens"]==4096 and "tools" not in r, r
 assert r["output_config"]["effort"]=="low"
-assert "You name conversations" in r["system"][0]["text"]
 assert len(r["messages"])==1 and "<message>\nthe login page crashes\nwhen the email is empty\n</message>" in r["messages"][0]["content"][0]["text"]
 EOF
 W="$T/wti2"; mkdir -p "$W/.oi"; echo '{"titles": false}' > "$W/.oi/config.json"
