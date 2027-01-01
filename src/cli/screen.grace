@@ -29,22 +29,20 @@ pub const BAR_BG: i64 = 236
 /// Never drawn; fills the previous frame to force a full repaint.
 pub const RUNE_INVALID: i64 = 0x1FFFFF
 
-pub struct Style {
-    pub fg: i64,
-    pub bg: i64,
-    pub attrs: i64,
-}
+/// A style in one integer: colours in bits 0-27 and 28-55, attributes above. Drawing builds
+/// dozens per frame, and as structs Grace would never free them.
+pub fn style(fg: i64, bg: i64, attrs: i64) -> i64 { fg | (bg << 28) | (attrs << 56) }
+pub fn default_style() -> i64 { 0 }
+pub fn style_fg(fg: i64) -> i64 { fg }
+fn fg_of(st: i64) -> i64 { st & 0xFFFFFFF }
+fn bg_of(st: i64) -> i64 { (st >> 28) & 0xFFFFFFF }
+fn attrs_of(st: i64) -> i64 { st >> 56 }
 
-pub fn default_style() -> Style {
-    Style { fg: 0, bg: 0, attrs: 0 }
-}
-
-pub fn style_fg(fg: i64) -> Style {
-    Style { fg: fg, bg: 0, attrs: 0 }
-}
-
-pub fn style_eq(a: Style, b: Style) -> bool {
-    a.fg == b.fg && a.bg == b.bg && a.attrs == b.attrs
+/// The style an ANSI text is at while it is being laid out.
+struct SgrState {
+    fg: i64,
+    bg: i64,
+    attrs: i64,
 }
 
 pub struct Cell {
@@ -63,20 +61,8 @@ pub fn invalid_cell() -> Cell {
     Cell { r: RUNE_INVALID, fg: 0, bg: 0, attrs: 0 }
 }
 
-pub fn make_cell(r: i64, st: Style) -> Cell {
-    Cell { r: r, fg: st.fg, bg: st.bg, attrs: st.attrs }
-}
-
-pub fn clone_cell(c: Cell) -> Cell {
-    Cell { r: c.r, fg: c.fg, bg: c.bg, attrs: c.attrs }
-}
-
 pub fn cell_eq(a: Cell, b: Cell) -> bool {
     a.r == b.r && a.fg == b.fg && a.bg == b.bg && a.attrs == b.attrs
-}
-
-pub fn cell_style(c: Cell) -> Style {
-    Style { fg: c.fg, bg: c.bg, attrs: c.attrs }
 }
 
 // ---- UTF-8 & Text Width --------------------------------------------------------
@@ -246,16 +232,16 @@ pub fn write_fit(mut sb: StringBuilder, s: str, width: i64) -> i64 {
 
 // ---- SGR -----------------------------------------------------------------------
 
-pub fn sgr_apply(mut st: Style, params: str, base: Style) {
+fn sgr_apply(mut st: SgrState, params: str, base: i64) {
     let parts = str.split(params, ";")
     let n = parts.len()
     var i: i64 = 0
     while i < n {
         let v = str.parse_i64_or(parts.get(i), 0)
         if v == 0 {
-            st.fg = base.fg
-            st.bg = base.bg
-            st.attrs = base.attrs
+            st.fg = fg_of(base)
+            st.bg = bg_of(base)
+            st.attrs = attrs_of(base)
         } else if v == 1 {
             st.attrs = st.attrs | ATTR_BOLD
         } else if v == 2 {
@@ -277,11 +263,11 @@ pub fn sgr_apply(mut st: Style, params: str, base: Style) {
         } else if v >= 30 && v <= 37 {
             st.fg = v - 30 + 1
         } else if v == 39 {
-            st.fg = base.fg
+            st.fg = fg_of(base)
         } else if v >= 40 && v <= 47 {
             st.bg = v - 40 + 1
         } else if v == 49 {
-            st.bg = base.bg
+            st.bg = bg_of(base)
         } else if v >= 90 && v <= 97 {
             st.fg = v - 90 + 9
         } else if v >= 100 && v <= 107 {
@@ -327,15 +313,15 @@ fn push_sgr_color(mut sb: StringBuilder, v: i64, lo: i64, hi: i64, ext: i64) {
     }
 }
 
-pub fn write_sgr(mut sb: StringBuilder, st: Style) {
+pub fn write_sgr(mut sb: StringBuilder, st: i64) {
     sb.push_str("\x1b[0")
-    if (st.attrs & ATTR_BOLD) != 0 { sb.push_str(";1") }
-    if (st.attrs & ATTR_DIM) != 0 { sb.push_str(";2") }
-    if (st.attrs & ATTR_ITALIC) != 0 { sb.push_str(";3") }
-    if (st.attrs & ATTR_UNDERLINE) != 0 { sb.push_str(";4") }
-    if (st.attrs & ATTR_REVERSE) != 0 { sb.push_str(";7") }
-    push_sgr_color(mut sb, st.fg, 30, 90, 38)
-    push_sgr_color(mut sb, st.bg, 40, 100, 48)
+    if (attrs_of(st) & ATTR_BOLD) != 0 { sb.push_str(";1") }
+    if (attrs_of(st) & ATTR_DIM) != 0 { sb.push_str(";2") }
+    if (attrs_of(st) & ATTR_ITALIC) != 0 { sb.push_str(";3") }
+    if (attrs_of(st) & ATTR_UNDERLINE) != 0 { sb.push_str(";4") }
+    if (attrs_of(st) & ATTR_REVERSE) != 0 { sb.push_str(";7") }
+    push_sgr_color(mut sb, fg_of(st), 30, 90, 38)
+    push_sgr_color(mut sb, bg_of(st), 40, 100, 48)
     sb.push_byte(109) // 'm'
 }
 
@@ -432,8 +418,8 @@ fn layout_put_rune(
     mut row: Vec[Cell],
     mut next_row: Vec[Cell],
     r: i64,
-    cst: Style,
-    bst: Style,
+    cst: SgrState,
+    bst: i64,
     wid: i64,
     hg: i64,
 ) {
@@ -442,7 +428,7 @@ fn layout_put_rune(
         next_row.clear()
         var hi: i64 = 0
         while hi < hg {
-            next_row.push(make_cell(32, bst))
+            next_row.push(Cell { r: 32, fg: fg_of(bst), bg: bg_of(bst), attrs: attrs_of(bst) })
             hi += 1
         }
         var brk: i64 = -1
@@ -455,7 +441,7 @@ fn layout_put_rune(
         if brk >= 0 && r != 32 && (row_len - brk - 1 + hg) < wid - 8 {
             var ci = brk + 1
             while ci < row_len {
-                next_row.push(clone_cell(row[ci]))
+                next_row.push(row[ci])
                 ci += 1
             }
             row_len = brk
@@ -464,22 +450,22 @@ fn layout_put_rune(
         row.clear()
         var ni: i64 = 0
         while ni < next_row.len() {
-            row.push(clone_cell(next_row[ni]))
+            row.push(next_row[ni])
             ni += 1
         }
         if r == 32 && row.len() == hg { return }
     }
-    row.push(make_cell(r, cst))
-    if w == 2 { row.push(make_cell(0, cst)) }
+    row.push(Cell { r: r, fg: cst.fg, bg: cst.bg, attrs: cst.attrs })
+    if w == 2 { row.push(Cell { r: 0, fg: cst.fg, bg: cst.bg, attrs: cst.attrs }) }
 }
 
 /// Lays out text with SGR escapes into rows of at most `width` cells,
 /// wrapping at spaces where possible. Continuation rows start with `hang_in` spaces.
-pub fn layout_ansi(mut out: LayoutRows, text: str, width: i64, hang_in: i64, base: Style) {
+pub fn layout_ansi(mut out: LayoutRows, text: str, width: i64, hang_in: i64, base: i64) {
     let s = util.trim_end_chars(text, "\n")
     let wid = if width > 1 { width } else { 1 }
     let hang = if wid > hang_in + 8 && hang_in > 0 { hang_in } else { 0 }
-    var st = Style { fg: base.fg, bg: base.bg, attrs: base.attrs }
+    var st = SgrState { fg: fg_of(base), bg: bg_of(base), attrs: attrs_of(base) }
     var row: Vec[Cell] = Vec.new()
     var next_row: Vec[Cell] = Vec.new()
     let n = str.len(s)
@@ -579,33 +565,42 @@ impl ScreenBuf {
         var i: i64 = 0
         let n = self.cells.len()
         while i < n {
-            self.cells[i] = blank_cell()
+            self.put(i, 32, 0, 0, 0)
             i += 1
         }
     }
 
-    pub fn set_cell(mut self, x: i64, y: i64, c: Cell) {
+    /// Writes a cell field by field. Assigning a whole `Cell` built for the purpose would
+    /// leak it: Grace does not free struct temporaries, and a busy screen has millions.
+    fn put(mut self, i: i64, r: i64, fg: i64, bg: i64, attrs: i64) {
+        self.cells[i].r = r
+        self.cells[i].fg = fg
+        self.cells[i].bg = bg
+        self.cells[i].attrs = attrs
+    }
+
+    pub fn set_rune(mut self, x: i64, y: i64, r: i64, st: i64) {
         if x < 0 || x >= self.w || y < 0 || y >= self.h { return }
-        self.cells[y * self.w + x] = clone_cell(c)
+        self.put(y * self.w + x, r, fg_of(st), bg_of(st), attrs_of(st))
     }
 
     pub fn get_cell(self, x: i64, y: i64) -> Cell {
         if x < 0 || x >= self.w || y < 0 || y >= self.h { return blank_cell() }
-        clone_cell(self.cells[y * self.w + x])
+        let c = self.cells[y * self.w + x]
+        Cell { r: c.r, fg: c.fg, bg: c.bg, attrs: c.attrs }
     }
 
     pub fn toggle_reverse(mut self, x: i64, y: i64) {
         if x < 0 || x >= self.w || y < 0 || y >= self.h { return }
         let idx = y * self.w + x
-        let c = self.cells[idx]
-        self.cells[idx] = Cell { r: c.r, fg: c.fg, bg: c.bg, attrs: c.attrs ^ ATTR_REVERSE }
+        self.cells[idx].attrs = self.cells[idx].attrs ^ ATTR_REVERSE
     }
 
-    pub fn text(mut self, x: i64, y: i64, s: str, st: Style) -> i64 {
+    pub fn text(mut self, x: i64, y: i64, s: str, st: i64) -> i64 {
         self.text_w(x, y, s, st, 1_000_000_000)
     }
 
-    pub fn text_w(mut self, x: i64, y: i64, s: str, st: Style, width: i64) -> i64 {
+    pub fn text_w(mut self, x: i64, y: i64, s: str, st: i64, width: i64) -> i64 {
         if y < 0 || y >= self.h { return x }
         let limit = if width >= self.w - x { self.w } else { x + (if width > 0 { width } else { 0 }) }
         let fits = x + str_width(s) <= limit
@@ -620,15 +615,15 @@ impl ScreenBuf {
             let rw = rune_width(r)
             if !fits && cx + rw > limit - 1 {
                 if cx < limit && cx >= 0 {
-                    self.set_cell(cx, y, make_cell(0x2026, st))
+                    self.set_rune(cx, y, 0x2026, st)
                 }
                 return cx + 1
             }
             if cx + rw > limit { break }
             if cx >= 0 {
                 let ch = if r == 9 { 32 } else { r }
-                self.set_cell(cx, y, make_cell(ch, st))
-                if rw == 2 { self.set_cell(cx + 1, y, make_cell(0, st)) }
+                self.set_rune(cx, y, ch, st)
+                if rw == 2 { self.set_rune(cx + 1, y, 0, st) }
             }
             cx += rw
         }
@@ -644,12 +639,12 @@ impl ScreenBuf {
             if i >= width || x + i >= self.w { break }
             let cl = rows.cells[st + i]
             if cl.r != 0 && rune_width(cl.r) == 2 && (i + 1 >= width || x + i + 1 >= self.w) { break }
-            self.set_cell(x + i, y, cl)
+            if x + i >= 0 { self.put(y * self.w + x + i, cl.r, cl.fg, cl.bg, cl.attrs) }
             i += 1
         }
     }
 
-    pub fn fill(mut self, x: i64, y: i64, w: i64, hh: i64, st: Style) {
+    pub fn fill(mut self, x: i64, y: i64, w: i64, hh: i64, st: i64) {
         var yy = if y > 0 { y } else { 0 }
         let y_end = if y + hh < self.h { y + hh } else { self.h }
         let x0 = if x > 0 { x } else { 0 }
@@ -657,32 +652,32 @@ impl ScreenBuf {
         while yy < y_end {
             var xx = x0
             while xx < x_end {
-                self.set_cell(xx, yy, make_cell(32, st))
+                self.set_rune(xx, yy, 32, st)
                 xx += 1
             }
             yy += 1
         }
     }
 
-    pub fn draw_box(mut self, x: i64, y: i64, w: i64, hh: i64, border_st: Style, title: str, title_st: Style, foot: str) {
+    pub fn draw_box(mut self, x: i64, y: i64, w: i64, hh: i64, border_st: i64, title: str, title_st: i64, foot: str) {
         if w < 2 || hh < 2 { return }
         self.fill(x, y, w, hh, default_style())
         var xx = x + 1
         while xx < x + w - 1 {
-            self.set_cell(xx, y, make_cell(0x2500, border_st))
-            self.set_cell(xx, y + hh - 1, make_cell(0x2500, border_st))
+            self.set_rune(xx, y, 0x2500, border_st)
+            self.set_rune(xx, y + hh - 1, 0x2500, border_st)
             xx += 1
         }
         var yy = y + 1
         while yy < y + hh - 1 {
-            self.set_cell(x, yy, make_cell(0x2502, border_st))
-            self.set_cell(x + w - 1, yy, make_cell(0x2502, border_st))
+            self.set_rune(x, yy, 0x2502, border_st)
+            self.set_rune(x + w - 1, yy, 0x2502, border_st)
             yy += 1
         }
-        self.set_cell(x, y, make_cell(0x256D, border_st))
-        self.set_cell(x + w - 1, y, make_cell(0x256E, border_st))
-        self.set_cell(x, y + hh - 1, make_cell(0x2570, border_st))
-        self.set_cell(x + w - 1, y + hh - 1, make_cell(0x256F, border_st))
+        self.set_rune(x, y, 0x256D, border_st)
+        self.set_rune(x + w - 1, y, 0x256E, border_st)
+        self.set_rune(x, y + hh - 1, 0x2570, border_st)
+        self.set_rune(x + w - 1, y + hh - 1, 0x256F, border_st)
         if str.len(title) > 0 {
             let t = " " + title + " "
             let _ = self.text_w(x + 2, y, t, title_st, w - 4)
@@ -701,7 +696,7 @@ pub fn flush(cur: ScreenBuf, mut prev: ScreenBuf, cursor: Cursor, mut sb: String
     let W = cur.w
     let H = cur.h
     var any_diff = false
-    var st = Style { fg: 0x7FFFFFFF, bg: 0, attrs: 0 }
+    var st: i64 = -1 // what the terminal is set to
     var y: i64 = 0
     while y < H {
         let base = y * W
@@ -732,10 +727,10 @@ pub fn flush(cur: ScreenBuf, mut prev: ScreenBuf, cursor: Cursor, mut sb: String
                 let cl = cur.cells[base + cx]
                 prev.cells[base + cx] = cl
                 if cl.r != 0 {
-                    let cst = cell_style(cl)
-                    if !style_eq(cst, st) {
-                        write_sgr(mut sb, cst)
+                    let cst = style(cl.fg, cl.bg, cl.attrs)
+                    if cst != st {
                         st = cst
+                        write_sgr(mut sb, st)
                     }
                     push_rune(mut sb, cl.r)
                 }

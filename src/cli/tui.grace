@@ -2174,7 +2174,7 @@ impl Ui {
             let tw = scr.str_width(msg) + 4
             if tw < W - 4 && box_y > 4 {
                 self.cur.draw_box(W - 3 - tw, 1, tw, 3, scr.style_fg(scr.GREEN), "", scr.default_style(), "")
-                let _ = self.cur.text(W - 1 - tw, 2, msg, scr.Style { fg: scr.GREEN, bg: 0, attrs: scr.ATTR_BOLD })
+                let _ = self.cur.text(W - 1 - tw, 2, msg, scr.style(scr.GREEN, 0, scr.ATTR_BOLD))
             }
         }
 
@@ -2189,7 +2189,7 @@ impl Ui {
         while ri < ve {
             let y = box_y + 1 + ri - vs
             if ri == 0 {
-                let _ = self.cur.text(2, y, "\u{203a}", scr.Style { fg: scr.CYAN, bg: 0, attrs: scr.ATTR_BOLD })
+                let _ = self.cur.text(2, y, "\u{203a}", scr.style(scr.CYAN, 0, scr.ATTR_BOLD))
             }
             let dr = lay.rows[ri]
             var x: i64 = 4
@@ -2234,12 +2234,12 @@ impl Ui {
     }
 
     fn draw_header(mut self, k: kernel.Kernel, W: i64) {
-        let bar = scr.Style { fg: 0, bg: scr.BAR_BG, attrs: 0 }
+        let bar = scr.style(0, scr.BAR_BG, 0)
         self.cur.fill(0, 0, W, 1, bar)
-        var x = self.cur.text(1, 0, "\u{25cf}", scr.Style { fg: scr.CYAN, bg: scr.BAR_BG, attrs: 0 })
-        x = self.cur.text(x + 1, 0, "oi", scr.Style { fg: 0, bg: scr.BAR_BG, attrs: scr.ATTR_BOLD })
-        x = self.cur.text(x + 1, 0, version.VERSION, scr.Style { fg: scr.GRAY, bg: scr.BAR_BG, attrs: 0 })
-        x = self.cur.text_w(x + 2, 0, repl.home_path(k.env, k.cfg.cwd), scr.Style { fg: scr.GRAY, bg: scr.BAR_BG, attrs: 0 }, W / 2 - x)
+        var x = self.cur.text(1, 0, "\u{25cf}", scr.style(scr.CYAN, scr.BAR_BG, 0))
+        x = self.cur.text(x + 1, 0, "oi", scr.style(0, scr.BAR_BG, scr.ATTR_BOLD))
+        x = self.cur.text(x + 1, 0, version.VERSION, scr.style(scr.GRAY, scr.BAR_BG, 0))
+        x = self.cur.text_w(x + 2, 0, repl.home_path(k.env, k.cfg.cwd), scr.style(scr.GRAY, scr.BAR_BG, 0), W / 2 - x)
         if str.len(self.title) > 0 {
             let tw0 = scr.str_width(self.title)
             let tw = if tw0 < W - x - 4 { tw0 } else { W - x - 4 }
@@ -2304,7 +2304,7 @@ impl Ui {
             while i < hh {
                 let on = i >= pos && i < pos + thumb
                 let bg = if on { if self.drag_bar { scr.pal(250) } else { scr.pal(244) } } else { scr.BAR_BG }
-                self.cur.fill(x + w + 1, y + i, 1, 1, scr.Style { fg: 0, bg: bg, attrs: 0 })
+                self.cur.fill(x + w + 1, y + i, 1, 1, scr.style(0, bg, 0))
                 i += 1
             }
         }
@@ -2333,7 +2333,7 @@ impl Ui {
         var by = y + (hh - n) / 2
         if by < y { by = y }
         var cx = self.cur.text(bx, by, "\u{25cf}", scr.style_fg(scr.CYAN))
-        cx = self.cur.text(cx + 1, by, "oi", scr.Style { fg: 0, bg: 0, attrs: scr.ATTR_BOLD })
+        cx = self.cur.text(cx + 1, by, "oi", scr.style(0, 0, scr.ATTR_BOLD))
         let _ = self.cur.text(cx + 1, by, version.VERSION, scr.style_fg(scr.GRAY))
         let _ = self.cur.text_w(bx, by + 1, "a coding agent in one native binary", scr.style_fg(scr.GRAY), bw)
         var row = by + 3
@@ -2373,7 +2373,7 @@ impl Ui {
         var title = menu.noun + " " + str.from_i64(n)
         if menu.cmd_phase && self.ed.draft.len() == 1 { title = title + " \u{00b7} type to filter" }
         let foot = if n > mrows { str.from_i64(scroll + 1) + "\u{2013}" + str.from_i64(scroll + mrows) + " of " + str.from_i64(n) } else { "" }
-        self.cur.draw_box(0, y, self.cur.w, hh, scr.style_fg(scr.BORDER), title, scr.Style { fg: scr.CYAN, bg: 0, attrs: scr.ATTR_BOLD }, foot)
+        self.cur.draw_box(0, y, self.cur.w, hh, scr.style_fg(scr.BORDER), title, scr.style(scr.CYAN, 0, scr.ATTR_BOLD), foot)
 
         var lw: i64 = 0
         var i = scroll
@@ -2391,15 +2391,15 @@ impl Ui {
             let ry = y + 1 + i - scroll
             let is_sel = i == sel
             let bg = if is_sel { scr.SEL_BG } else { 0 }
-            if is_sel { self.cur.fill(1, ry, self.cur.w - 2, 1, scr.Style { fg: 0, bg: bg, attrs: 0 }) }
-            let _ = self.cur.text(2, ry, if is_sel { "\u{203a}" } else { " " }, scr.Style { fg: scr.CYAN, bg: bg, attrs: scr.ATTR_BOLD })
-            let _ = self.cur.text_w(4, ry, it.label, scr.Style { fg: if is_sel { scr.CYAN } else { 0 }, bg: bg, attrs: if is_sel { scr.ATTR_BOLD } else { 0 } }, lw)
+            if is_sel { self.cur.fill(1, ry, self.cur.w - 2, 1, scr.style(0, bg, 0)) }
+            let _ = self.cur.text(2, ry, if is_sel { "\u{203a}" } else { " " }, scr.style(scr.CYAN, bg, scr.ATTR_BOLD))
+            let _ = self.cur.text_w(4, ry, it.label, scr.style(if is_sel { scr.CYAN } else { 0 }, bg, if is_sel { scr.ATTR_BOLD } else { 0 }), lw)
             var x = 4 + lw + 3
             if !menu.cmd_phase {
-                if it.current { let _ = self.cur.text(x, ry, "\u{2713}", scr.Style { fg: scr.GREEN, bg: bg, attrs: 0 }) }
+                if it.current { let _ = self.cur.text(x, ry, "\u{2713}", scr.style(scr.GREEN, bg, 0)) }
                 x += 2
             }
-            let _ = self.cur.text_w(x, ry, it.desc, scr.Style { fg: if is_sel { 0 } else { scr.GRAY }, bg: bg, attrs: 0 }, self.cur.w - 2 - x)
+            let _ = self.cur.text_w(x, ry, it.desc, scr.style(if is_sel { 0 } else { scr.GRAY }, bg, 0), self.cur.w - 2 - x)
             i += 1
         }
     }
@@ -2418,7 +2418,7 @@ impl Ui {
         let hh = rcnt + 4
         var y = box_y - hh
         if y < 1 { y = 1 }
-        self.cur.draw_box(0, y, w, hh, scr.style_fg(scr.YELLOW), "Allow " + head.tool + "?", scr.Style { fg: scr.YELLOW, bg: 0, attrs: scr.ATTR_BOLD }, "enter confirm \u{00b7} esc deny")
+        self.cur.draw_box(0, y, w, hh, scr.style_fg(scr.YELLOW), "Allow " + head.tool + "?", scr.style(scr.YELLOW, 0, scr.ATTR_BOLD), "enter confirm \u{00b7} esc deny")
         var i: i64 = 0
         while i < rcnt {
             if cut && i == rcnt - 1 {
@@ -2436,7 +2436,7 @@ impl Ui {
         i = 0
         while i < 3 {
             let is_sel = i == self.ask_sel
-            let st = scr.Style { fg: if is_sel { 0 } else { scr.GRAY }, bg: if is_sel { scr.SEL_BG } else { 0 }, attrs: if is_sel { scr.ATTR_BOLD } else { 0 } }
+            let st = scr.style(if is_sel { 0 } else { scr.GRAY }, if is_sel { scr.SEL_BG } else { 0 }, if is_sel { scr.ATTR_BOLD } else { 0 })
             x = self.cur.text_w(x, oy, " " + str.from_i64(i + 1) + " " + labels.get(i) + " ", st, w - 4 - x) + 2
             i += 1
         }
@@ -2447,9 +2447,9 @@ impl Ui {
         let hh: i64 = 5
         var y = box_y - hh
         if y < 1 { y = 1 }
-        self.cur.draw_box(0, y, w, hh, scr.style_fg(scr.CYAN), self.key_label, scr.Style { fg: scr.CYAN, bg: 0, attrs: scr.ATTR_BOLD }, "hidden \u{00b7} enter save \u{00b7} esc cancel")
+        self.cur.draw_box(0, y, w, hh, scr.style_fg(scr.CYAN), self.key_label, scr.style(scr.CYAN, 0, scr.ATTR_BOLD), "hidden \u{00b7} enter save \u{00b7} esc cancel")
         let _ = self.cur.text_w(3, y + 1, self.key_hint, scr.style_fg(scr.GRAY), w - 6)
-        let _ = self.cur.text(3, y + 3, "\u{203a}", scr.Style { fg: scr.CYAN, bg: 0, attrs: scr.ATTR_BOLD })
+        let _ = self.cur.text(3, y + 3, "\u{203a}", scr.style(scr.CYAN, 0, scr.ATTR_BOLD))
         let n = if self.key_buf.len() < w - 8 { self.key_buf.len() } else { w - 8 }
         var x: i64 = 5
         var i: i64 = 0
@@ -2460,10 +2460,10 @@ impl Ui {
     fn draw_status(mut self, k: kernel.Kernel, s: repl.Session, y: i64, right_in: str) {
         let W = self.cur.w
         let m = k.cfg.mode
-        let badge = if m == config.MODE_ASK { scr.Style { fg: scr.pal(255), bg: scr.pal(240), attrs: 0 } }
-                    else if m == config.MODE_AUTO { scr.Style { fg: scr.pal(16), bg: scr.YELLOW, attrs: 0 } }
-                    else if m == config.MODE_YOLO { scr.Style { fg: scr.pal(255), bg: scr.RED, attrs: 0 } }
-                    else { scr.Style { fg: scr.pal(16), bg: scr.BLUE, attrs: 0 } }
+        let badge = if m == config.MODE_ASK { scr.style(scr.pal(255), scr.pal(240), 0) }
+                    else if m == config.MODE_AUTO { scr.style(scr.pal(16), scr.YELLOW, 0) }
+                    else if m == config.MODE_YOLO { scr.style(scr.pal(255), scr.RED, 0) }
+                    else { scr.style(scr.pal(16), scr.BLUE, 0) }
         let x = self.cur.text(0, y, " " + config.mode_name(m) + " ", badge)
         var left = util.str_clone(k.cfg.model)
         let eff = k.model.clamp_effort(k.cfg.effort)

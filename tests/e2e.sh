@@ -1095,6 +1095,33 @@ check "the picked model and effort survive a restart" 'grep -q "^model     deeps
 # ---------------------------------------------------------------------------
 # MCP over streamable HTTP + OAuth (tests/fixtures/mcp_http.py). Self-contained:
 # its own workspace, fake server and a file-backed keychain (OI_KEYCHAIN_FILE).
+if [ -r /proc/self/status ]; then
+mock grow <<'EOF'
+{"tool":"bash","input":{"command":"sleep 9"}}
+{"text":"ok"}
+EOF
+cat > "$T/grow.py" <<'EOF'
+# Memory of a large window over 5 s of waiting for a command (it redraws 12 times a second)
+import fcntl, os, pty, select, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    time.sleep(.3)
+    os.execv(sys.argv[1], [sys.argv[1], "--yolo"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 220, 0, 0))
+def pump(t):
+    end = time.time() + t
+    while time.time() < end:
+        if select.select([fd], [], [], .05)[0]: os.read(fd, 65536)
+def rss(): return next(int(l.split()[1]) for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS"))
+pump(1.2); os.write(fd, b"go"); pump(.1); os.write(fd, b"\r"); pump(1)
+before = rss(); pump(5); grown = rss() - before
+os.kill(pid, 9)
+print(f"grew by {grown} KB"); sys.exit(grown > 4096)
+EOF
+out=$(cd "$W" && OI_MOCK_SCRIPT="$T/grow.jsonl" python3 "$T/grow.py" "$OI" 2>&1); rc=$?
+check "redrawing does not grow memory" '[ $rc -eq 0 ]' "$out"
+fi
+
 section "MCP · streamable HTTP, OAuth, resources and prompts"
 W="$T/w-mcp-http"; mkdir -p "$W/.oi"
 HPORT=$((40000 + RANDOM % 20000))
