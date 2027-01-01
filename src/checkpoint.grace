@@ -108,50 +108,13 @@ fn write_session_json(
     json_util.push_quoted(mut sb, info.agent)
     sb.push_str("},\"events\":[")
 
-    // Fast bulk pass: serialize all events and scan once via SIMD; only redo
-    // per-event redaction in the rare case where a secret actually appears.
-    var ev_sb = StringBuilder.with_capacity(evs.len() * 512 + 64)
-    var j: i64 = 0
-    while j < evs.len() {
-        if j > 0 { ev_sb.push_byte(44) }
-        let raw_p = evs.payloads.get(j)
-        let payload = if str.len(raw_p) == 0 { "{}" } else { raw_p }
-        ev_sb.push_str("\n{\"id\":")
-        json_util.push_quoted(mut ev_sb, evs.ids.get(j))
-        ev_sb.push_str(",\"parent_id\":")
-        json_util.push_quoted(mut ev_sb, evs.parent_ids.get(j))
-        ev_sb.push_str(",\"ts_ns\":")
-        ev_sb.push_i64(evs.ts_nss[j])
-        ev_sb.push_str(",\"kind\":")
-        json_util.push_quoted(mut ev_sb, evs.kinds.get(j))
-        ev_sb.push_str(",\"plugin_id\":")
-        json_util.push_quoted(mut ev_sb, evs.plugin_ids.get(j))
-        ev_sb.push_str(",\"tokens_in\":")
-        ev_sb.push_i64(evs.tokens_ins[j])
-        ev_sb.push_str(",\"tokens_out\":")
-        ev_sb.push_i64(evs.tokens_outs[j])
-        ev_sb.push_str(",\"tainted\":")
-        ev_sb.push_str(if evs.tainteds[j] != 0 { "true" } else { "false" })
-        ev_sb.push_str(",\"payload\":")
-        ev_sb.push_str(payload)
-        ev_sb.push_byte(125)
-        j += 1
-    }
-    let bulk_ev = ev_sb.finish()
-    if !secrets.contains_secret_with(bulk_ev, sec_vals) {
-        sb.push_str(bulk_ev)
-    } else {
-        j = 0
+    // Fast path when no secrets need redaction: stream straight into `sb` with zero duplicate copy!
+    if sec_vals.len() == 0 {
+        var j: i64 = 0
         while j < evs.len() {
             if j > 0 { sb.push_byte(44) }
             let raw_p = evs.payloads.get(j)
-            var payload = raw_p
-            if secrets.contains_secret_with(raw_p, sec_vals) {
-                let red = secs.redact(raw_p)
-                let chk = json.parse(red)
-                payload = if chk.is_valid() { red } else { "{}" }
-            }
-            if str.len(payload) == 0 { payload = "{}" }
+            let payload = if str.len(raw_p) == 0 { "{}" } else { raw_p }
             sb.push_str("\n{\"id\":")
             json_util.push_quoted(mut sb, evs.ids.get(j))
             sb.push_str(",\"parent_id\":")
@@ -173,7 +136,75 @@ fn write_session_json(
             sb.push_byte(125)
             j += 1
         }
+    } else {
+        // Fast bulk pass: serialize all events and scan once via SIMD; only redo
+        // per-event redaction in the rare case where a secret actually appears.
+        var ev_sb = StringBuilder.with_capacity(evs.len() * 512 + 64)
+        var j: i64 = 0
+        while j < evs.len() {
+            if j > 0 { ev_sb.push_byte(44) }
+            let raw_p = evs.payloads.get(j)
+            let payload = if str.len(raw_p) == 0 { "{}" } else { raw_p }
+            ev_sb.push_str("\n{\"id\":")
+            json_util.push_quoted(mut ev_sb, evs.ids.get(j))
+            ev_sb.push_str(",\"parent_id\":")
+            json_util.push_quoted(mut ev_sb, evs.parent_ids.get(j))
+            ev_sb.push_str(",\"ts_ns\":")
+            ev_sb.push_i64(evs.ts_nss[j])
+            ev_sb.push_str(",\"kind\":")
+            json_util.push_quoted(mut ev_sb, evs.kinds.get(j))
+            ev_sb.push_str(",\"plugin_id\":")
+            json_util.push_quoted(mut ev_sb, evs.plugin_ids.get(j))
+            ev_sb.push_str(",\"tokens_in\":")
+            ev_sb.push_i64(evs.tokens_ins[j])
+            ev_sb.push_str(",\"tokens_out\":")
+            ev_sb.push_i64(evs.tokens_outs[j])
+            ev_sb.push_str(",\"tainted\":")
+            ev_sb.push_str(if evs.tainteds[j] != 0 { "true" } else { "false" })
+            ev_sb.push_str(",\"payload\":")
+            ev_sb.push_str(payload)
+            ev_sb.push_byte(125)
+            j += 1
+        }
+        let bulk_ev = ev_sb.finish()
+        if !secrets.contains_secret_with(bulk_ev, sec_vals) {
+            sb.push_str(bulk_ev)
+        } else {
+            j = 0
+            while j < evs.len() {
+                if j > 0 { sb.push_byte(44) }
+                let raw_p = evs.payloads.get(j)
+                var payload = raw_p
+                if secrets.contains_secret_with(raw_p, sec_vals) {
+                    let red = secs.redact(raw_p)
+                    let chk = json.parse(red)
+                    payload = if chk.is_valid() { red } else { "{}" }
+                }
+                if str.len(payload) == 0 { payload = "{}" }
+                sb.push_str("\n{\"id\":")
+                json_util.push_quoted(mut sb, evs.ids.get(j))
+                sb.push_str(",\"parent_id\":")
+                json_util.push_quoted(mut sb, evs.parent_ids.get(j))
+                sb.push_str(",\"ts_ns\":")
+                sb.push_i64(evs.ts_nss[j])
+                sb.push_str(",\"kind\":")
+                json_util.push_quoted(mut sb, evs.kinds.get(j))
+                sb.push_str(",\"plugin_id\":")
+                json_util.push_quoted(mut sb, evs.plugin_ids.get(j))
+                sb.push_str(",\"tokens_in\":")
+                sb.push_i64(evs.tokens_ins[j])
+                sb.push_str(",\"tokens_out\":")
+                sb.push_i64(evs.tokens_outs[j])
+                sb.push_str(",\"tainted\":")
+                sb.push_str(if evs.tainteds[j] != 0 { "true" } else { "false" })
+                sb.push_str(",\"payload\":")
+                sb.push_str(payload)
+                sb.push_byte(125)
+                j += 1
+            }
+        }
     }
+    store.release_events(evs)
     sb.push_str("\n]")
 }
 

@@ -134,6 +134,9 @@ pub fn mock_complete(
         res.request_bytes = str.len(wreq.body)
         res.tokens_in = util.approx_tokens(str.len(wreq.body))
         let _ = fs.append_text(rec, wreq.body + "\n")
+        util.release(wreq.url)
+        util.release(wreq.body)
+        util.release(wreq.headers)
     } else {
         let approx_bytes = str.len(req.system) + str.len(req.messages_json) + str.len(req.tools_json) + 256
         res.request_bytes = approx_bytes
@@ -370,6 +373,7 @@ pub fn resolve_credential(env: Dict, cat: catalog.Catalog, mut secs: secrets.Sec
     }
 }
 
+@cold
 pub fn build_wire_request(
     cfg: config.Config,
     cat: catalog.Catalog,
@@ -416,6 +420,7 @@ fn is_retryable_status(status: i64) -> bool {
 }
 
 /// Executes one complete LLM call (mock or live SSE with retries and subscription refresh).
+@cold
 pub fn complete_stream(
     env: Dict,
     cfg: config.Config,
@@ -463,6 +468,9 @@ pub fn complete_stream(
         res.request_bytes = str.len(wreq.body)
 
         var stream = transport.open_sse_stream(env, "POST", wreq.url, wreq.body, wreq.headers)
+        util.release(wreq.url)
+        util.release(wreq.body)
+        util.release(wreq.headers)
         let status = stream.status()
         if status <= 0 {
             res.err = stream.last_error()

@@ -201,6 +201,7 @@ fn is_trusted_host(trusted: StrVec, host: str) -> bool {
 
 // ---- web_fetch -----------------------------------------------------------------
 
+@cold
 pub fn fetch_tool(e: WebEnv, input_json: str) -> tools.ToolOutput with fs.Read {
     let doc = json.parse(input_json)
     if !doc.is_valid() { return tools.err_out("invalid json") }
@@ -463,6 +464,7 @@ pub fn parse_duckduckgo(page: str, mut hits: Vec[Hit]) {
     }
 }
 
+@cold
 pub fn search_tool(e: WebEnv, input_json: str) -> tools.ToolOutput with fs.Read {
     let doc = json.parse(input_json)
     if !doc.is_valid() { return tools.err_out("invalid json") }

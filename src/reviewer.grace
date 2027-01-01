@@ -82,6 +82,7 @@ pub fn pick_model(cfg: config.Config, cat: catalog.Catalog, session: catalog.Mod
 }
 
 /// Parses `<block>yes|no</block>` and optional `<reason>...</reason>`, ignoring `<thinking>`.
+@cold
 pub fn parse(text_in: str) -> ReviewVerdict {
     var text = util.str_clone(text_in)
     let end_t = str.rfind(text, "</thinking>")
@@ -221,6 +222,7 @@ fn append_session_lines(mut st: store.Store, mut lines: StrVec, sid: str, is_tas
     }
 }
 
+@cold
 pub fn build_transcript(
     mut st: store.Store,
     pool: scope.ScopePool,
@@ -262,6 +264,7 @@ pub fn build_transcript(
     sb.finish()
 }
 
+@cold
 pub fn build_system_prompt(cfg: config.Config, pool: scope.ScopePool, scope_id: i64, self_exe: str) -> str {
     let s = pool.scopes[scope_id]
     let net = pool.network(cfg, scope_id)

@@ -70,15 +70,7 @@ pub fn format_duration(ms_in: i64, tenths: bool) -> str {
 
 /// `" · 4.0k in / 49 out · 40% cached · $0.0087"`
 pub fn usage_suffix(r: engine_types.TurnResult) -> str {
-    if r.tokens_in == 0 && r.tokens_out == 0 { return "" }
-    var s = " \u{00b7} " + util.human_tokens(r.tokens_in) + " in / " + util.human_tokens(r.tokens_out) + " out"
-    if r.cache_read > 0 && r.tokens_in > 0 {
-        s = s + " \u{00b7} " + str.from_i64((r.cache_read * 100) / r.tokens_in) + "% cached"
-    }
-    if r.cost_usd > 0.0 {
-        s = s + " \u{00b7} $" + str.from_f64(r.cost_usd, 4)
-    }
-    s
+    engine_types.usage_suffix(r)
 }
 
 // ---- Draft Layout & Line Editor ------------------------------------------------
@@ -2669,17 +2661,26 @@ pub fn run(mut k: kernel.Kernel, mut s: repl.Session, opts: Options) -> i64 with
         }
         was_armed = any_armed
 
-        // 4. Pump kernel and read terminal keys
+        // 4. Pump kernel and read terminal keys (zero-latency when work completes)
         var timeout: i64 = 250
         if any_armed { timeout = 100 }
         if bg_active {
-            k.pump_for(15)
-            timeout = 15
+            let did = k.pump_once()
+            if did || k.has_pending_updates(sub_id) || k.queue.has_pending() || k.stream_sink.has_pending() {
+                timeout = 0
+            } else {
+                k.pump_smart(2)
+                if k.has_pending_updates(sub_id) || k.queue.has_pending() || k.stream_sink.has_pending() {
+                    timeout = 0
+                } else {
+                    timeout = 2
+                }
+            }
         } else {
             let due = k.timer_due_in()
             if due >= 0 {
                 if due == 0 {
-                    k.pump_for(0)
+                    let _ = k.pump_once()
                     need_frame = true
                 }
                 if due < timeout { timeout = if due > 10 { due } else { 10 } }

@@ -678,6 +678,7 @@ fn print_banner(mut k: kernel.Kernel, sid: str) with fs.Read {
     eprintln("\x1b[2m/help for commands \u{00b7} Ctrl-C cancels a turn \u{00b7} Ctrl-D exits\x1b[0m\n")
 }
 
+@cold
 fn line_loop(mut k: kernel.Kernel, sub_id: i64, mut line: LineClient, mut s: repl.Session) -> i64 with fs.Read + fs.Write {
     print_banner(mut k, s.sid)
     while true {
@@ -1008,9 +1009,9 @@ fn run_main() -> i64 with fs.Read + fs.Write {
         }
         let steps_s = str.from_i64(res.steps) + " step" + (if res.steps == 1 { "" } else { "s" })
         if k.cfg.no_save {
-            eprintln("\x1b[2m[" + k.cfg.model + " \u{00b7} ephemeral \u{00b7} " + res.stop_reason + " \u{00b7} " + steps_s + tui.usage_suffix(res) + "]\x1b[0m")
+            eprintln("\x1b[2m[" + k.cfg.model + " \u{00b7} ephemeral \u{00b7} " + res.stop_reason + " \u{00b7} " + steps_s + engine_types.usage_suffix(res) + "]\x1b[0m")
         } else {
-            eprintln("\x1b[2m[" + k.cfg.model + " \u{00b7} session " + sid + " \u{00b7} " + res.stop_reason + " \u{00b7} " + steps_s + tui.usage_suffix(res) + "]\x1b[0m")
+            eprintln("\x1b[2m[" + k.cfg.model + " \u{00b7} session " + sid + " \u{00b7} " + res.stop_reason + " \u{00b7} " + steps_s + engine_types.usage_suffix(res) + "]\x1b[0m")
         }
         return if str.eq(res.stop_reason, "cancelled") { 130 } else { 0 }
     }

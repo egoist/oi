@@ -57,6 +57,7 @@ pub const LIST_MCP_RESOURCES_SCHEMA: str =
 pub const READ_MCP_RESOURCE_SCHEMA: str =
     "{\"name\":\"read_mcp_resource\",\"description\":\"Read a resource from an MCP server by URI (see list_mcp_resources).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"uri\":{\"type\":\"string\"}},\"required\":[\"server\",\"uri\"]}}"
 
+@cold
 pub fn parse_hook_kind(s: str) -> i64 {
     if str.eq(s, "before_model") { return HOOK_BEFORE_MODEL }
     if str.eq(s, "before_tool") { return HOOK_BEFORE_TOOL }
@@ -319,6 +320,7 @@ impl Plane {
         errs
     }
 
+    @cold
     pub fn load_file(mut self, cfg: config.Config, cancel: scope.CancelToken, path: str) -> str with fs.Read {
         if !fs.exists(path) {
             let msg = "cannot read plugin " + path + ": file not found"
@@ -333,6 +335,7 @@ impl Plane {
     }
 
     /// Loads a plugin from source; failed load rolls back all effects cleanly.
+    @cold
     pub fn load_source(
         mut self,
         cfg: config.Config,
@@ -382,6 +385,7 @@ impl Plane {
     }
 
     /// Deterministically sweeps every tool, hook, prompt, agent, and command owned by `owner`.
+    @cold
     pub fn unload(mut self, owner: i64) {
         // Sweep tools
         var kept_tools = Vec[ToolEntry].new()
@@ -458,6 +462,7 @@ impl Plane {
         let _ = self.consume_settlements()
     }
 
+    @cold
     pub fn reload_all(
         mut self,
         env: Dict,
@@ -486,6 +491,7 @@ impl Plane {
         }
     }
 
+    @cold
     pub fn plugins_json(self) -> str {
         var sb = StringBuilder.new()
         sb.push_str("{\"plugins\":[")
@@ -526,6 +532,12 @@ impl Plane {
 
     fn consume_isolate_events(mut self) {
         let evs = isolate.drain_events()
+        if evs.len() == 0 { return }
+        self.consume_isolate_events_inner(evs)
+    }
+
+    @cold
+    fn consume_isolate_events_inner(mut self, evs: Vec[isolate.HostEvent]) {
         var i: i64 = 0
         while i < evs.len() {
             let e = evs[i]
@@ -622,6 +634,12 @@ impl Plane {
     fn consume_settlements(mut self) -> bool {
         let sets = isolate.drain_settlements()
         if sets.len() == 0 { return false }
+        self.consume_settlements_inner(sets)
+        true
+    }
+
+    @cold
+    fn consume_settlements_inner(mut self, sets: Vec[isolate.AwaitSettlement]) {
         var i: i64 = 0
         while i < sets.len() {
             let s = sets[i]
@@ -643,9 +661,9 @@ impl Plane {
             }
             i += 1
         }
-        true
     }
 
+    @cold
     fn finish_plugin_tool_call(mut self, id: i64, ok: bool, text: str) {
         var token: i64 = 0
         var i: i64 = 0
@@ -695,6 +713,7 @@ impl Plane {
         })
     }
 
+    @cold
     fn step_hook_chain(mut self, ci: i64) {
         if ci < 0 || ci >= self.chains.len() || !self.chains[ci].active { return }
         let idx = self.chains[ci].idx
@@ -718,6 +737,7 @@ impl Plane {
         isolate.invoke_fn(iso_id, fn_ref, payload, AWAIT_TAG_HOOK_CHAIN, cid, true)
     }
 
+    @cold
     fn advance_hook_chain(mut self, id: i64, ok: bool, text: str) {
         var ci: i64 = -1
         var i: i64 = 0
@@ -768,6 +788,7 @@ impl Plane {
     }
 
     pub fn has_hook_name(self, event: str) -> bool {
+        if self.hooks.len() == 0 { return false }
         let k = parse_hook_kind(event)
         if k == 0 { return false }
         self.has_hooks(k)
@@ -873,6 +894,7 @@ impl Plane {
         ""
     }
 
+    @cold
     pub fn start_plugin_tool(
         mut self,
         name: str,
@@ -909,6 +931,7 @@ impl Plane {
         isolate.invoke_fn(iso_id, fn_ref, sb.finish(), AWAIT_TAG_PLUGIN_TOOL, id, true)
     }
 
+    @cold
     pub fn start_codemode(
         mut self,
         cfg: config.Config,
@@ -928,6 +951,7 @@ impl Plane {
 
     /// Starts an async hook chain (excluding `before_model`). Returns false if no hooks exist.
     pub fn start_hook(mut self, event: str, payload_json: str, token: i64) -> bool {
+        if self.hooks.len() == 0 { return false }
         let kind = parse_hook_kind(event)
         if kind == 0 || kind == HOOK_BEFORE_MODEL || !self.has_hooks(kind) { return false }
         self.begin_chain(kind, payload_json, token, false)
@@ -936,12 +960,13 @@ impl Plane {
 
     /// Starts async `before_model` hook chain. Returns false if no `before_model` hooks exist.
     pub fn start_transform_messages(mut self, sid: str, msgs_json: str, token: i64) -> bool {
-        if !self.has_hooks(HOOK_BEFORE_MODEL) { return false }
+        if self.hooks.len() == 0 || !self.has_hooks(HOOK_BEFORE_MODEL) { return false }
         let payload = "{\"session_id\":" + json_util.quote(sid) + ",\"messages\":" + msgs_json + "}"
         self.begin_chain(HOOK_BEFORE_MODEL, payload, token, true)
         true
     }
 
+    @cold
     fn begin_chain(mut self, kind: i64, payload_json: str, token: i64, is_bm: bool) {
         var owners = Vec[i64].new()
         var fns = Vec[i64].new()
@@ -1149,6 +1174,7 @@ impl Plane {
 
     // ---- tool_search keyword scoring & activation ------------------------------
 
+    @cold
     pub fn render_tool_search(
         self,
         mut st: store.Store,
@@ -1288,6 +1314,7 @@ impl Plane {
 
     // ---- /plugins & oi doctor formatting ---------------------------------------
 
+    @cold
     pub fn list_plugins(self, env: Dict, cfg: config.Config) -> str with fs.Read {
         let found = self.plugin_paths(env, cfg)
         var disabled: i64 = 0
@@ -1353,6 +1380,7 @@ impl Plane {
         sb.finish()
     }
 
+    @cold
     pub fn doctor(self) -> str {
         var sb = StringBuilder.new()
         sb.push_str("plugins     ")
@@ -1386,6 +1414,7 @@ impl Plane {
 
 // ---- Formatting helpers for MCP resources & prompts ----------------------------
 
+@cold
 pub fn render_resource_list(raw_json: str) -> str {
     let doc = json.parse(raw_json)
     if !doc.is_valid() { return util.str_clone(raw_json) }
@@ -1429,6 +1458,7 @@ pub struct PromptArgsResult {
     pub args_json: str,
 }
 
+@cold
 pub fn map_mcp_prompt_args(prompts_list_json: str, server: str, prompt_name: str, raw_args: str) -> PromptArgsResult {
     let doc = json.parse(prompts_list_json)
     if !doc.is_valid() {
@@ -1528,6 +1558,7 @@ pub fn map_mcp_prompt_args(prompts_list_json: str, server: str, prompt_name: str
     PromptArgsResult { ok: true, err: "", args_json: sb.finish() }
 }
 
+@cold
 pub fn format_mcp_prompt_expansion(server: str, prompt_name: str, get_prompt_json: str) -> str {
     let doc = json.parse(get_prompt_json)
     if !doc.is_valid() { return "" }
@@ -1586,6 +1617,7 @@ pub fn format_mcp_prompt_expansion(server: str, prompt_name: str, get_prompt_jso
     sb.finish()
 }
 
+@cold
 pub fn render_mcp_commands_json(prompts_list_json: str) -> str {
     let doc = json.parse(prompts_list_json)
     var sb = StringBuilder.new()

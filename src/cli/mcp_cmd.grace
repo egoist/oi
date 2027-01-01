@@ -27,6 +27,7 @@ fn bad() -> i64 {
     2
 }
 
+@cold
 pub fn run(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     let sub = if rest.len() > 0 { rest.get(0) } else { "list" }
     var args = StrVec.new()

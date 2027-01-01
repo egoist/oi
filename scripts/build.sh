@@ -24,7 +24,7 @@ if [ -z "${GRACE:-}" ]; then
     fi
 fi
 # Older compilers do not fail on today's sources: they loop and fill the memory
-MIN_GRACE=0.5.6
+MIN_GRACE=0.5.7
 have="$("$GRACE" --version 2>/dev/null | awk '{print $2; exit}')" || true
 if [ "$(printf '%s\n' "$MIN_GRACE" "${have:-0}" | sort -V | head -1)" != "$MIN_GRACE" ]; then
     echo "build: oi needs Grace $MIN_GRACE or later, but $GRACE is ${have:-not installed}. Set GRACE=/path/to/grace." >&2
@@ -85,13 +85,13 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$TARGET" in
-    linux-x64)        ZIG_TRIPLE="x86_64-linux-gnu.2.17";  IS_WIN=0; DEFAULT_EXT="" ;;
-    linux-arm64)      ZIG_TRIPLE="aarch64-linux-gnu.2.17"; IS_WIN=0; DEFAULT_EXT="" ;;
-    linux-x64-musl)   ZIG_TRIPLE="x86_64-linux-musl";      IS_WIN=0; DEFAULT_EXT="" ;;
-    linux-arm64-musl) ZIG_TRIPLE="aarch64-linux-musl";     IS_WIN=0; DEFAULT_EXT="" ;;
-    macos-arm64)      ZIG_TRIPLE="aarch64-macos";          IS_WIN=0; DEFAULT_EXT="" ;;
-    windows-x64)      ZIG_TRIPLE="x86_64-windows-gnu";     IS_WIN=1; DEFAULT_EXT=".exe" ;;
-    windows-arm64)    ZIG_TRIPLE="aarch64-windows-gnu";    IS_WIN=1; DEFAULT_EXT=".exe" ;;
+    linux-x64)        ZIG_TRIPLE="x86_64-linux-gnu.2.17";  IS_WIN=0; IS_LINUX=1; DEFAULT_EXT="" ;;
+    linux-arm64)      ZIG_TRIPLE="aarch64-linux-gnu.2.17"; IS_WIN=0; IS_LINUX=1; DEFAULT_EXT="" ;;
+    linux-x64-musl)   ZIG_TRIPLE="x86_64-linux-musl";      IS_WIN=0; IS_LINUX=1; DEFAULT_EXT="" ;;
+    linux-arm64-musl) ZIG_TRIPLE="aarch64-linux-musl";     IS_WIN=0; IS_LINUX=1; DEFAULT_EXT="" ;;
+    macos-arm64)      ZIG_TRIPLE="aarch64-macos";          IS_WIN=0; IS_LINUX=0; DEFAULT_EXT="" ;;
+    windows-x64)      ZIG_TRIPLE="x86_64-windows-gnu";     IS_WIN=1; IS_LINUX=0; DEFAULT_EXT=".exe" ;;
+    windows-arm64)    ZIG_TRIPLE="aarch64-windows-gnu";    IS_WIN=1; IS_LINUX=0; DEFAULT_EXT=".exe" ;;
     *)
         echo "build.sh: unsupported target '$TARGET'" >&2
         exit 2
@@ -141,12 +141,12 @@ if [ "$TARGET" != "$HOST_TARGET" ] || [ "${OI_USE_ZIG_CC:-0}" = "1" ]; then
 fi
 
 QJS_STAMP="$QJS_DIR/.stamp"
-WANT_STAMP="target=${TARGET};zig=${USE_ZIG}"
+WANT_STAMP="target=${TARGET};zig=${USE_ZIG};static_linux=${IS_LINUX}"
 NEED_QJS=0
 if [ ! -f "$QJS_LIB" ] || [ ! -f "$QJS_STAMP" ] || [ "$(cat "$QJS_STAMP")" != "$WANT_STAMP" ]; then
     NEED_QJS=1
 else
-    for f in quickjs.c libregexp.c libunicode.c dtoa.c quickjs.h qjs_win_ucrt.c; do
+    for f in quickjs.c libregexp.c libunicode.c dtoa.c quickjs.h qjs_win_ucrt.c qjs_linux_static.c; do
         if [ -f "$ROOT/third_party/quickjs-ng/$f" ] && [ "$ROOT/third_party/quickjs-ng/$f" -nt "$QJS_LIB" ]; then
             NEED_QJS=1
             break
@@ -159,6 +159,8 @@ if [ "$NEED_QJS" -eq 1 ]; then
     QJS_SRCS=(quickjs libregexp libunicode dtoa)
     if [ "$IS_WIN" -eq 1 ]; then
         QJS_SRCS+=(qjs_win_ucrt)
+    elif [ "$IS_LINUX" -eq 1 ]; then
+        QJS_SRCS+=(qjs_linux_static)
     fi
     if [ "$USE_ZIG" -eq 1 ]; then
         read -r -a ZIG_ARR <<< "$(find_zig_cmd)"
@@ -167,7 +169,11 @@ if [ "$NEED_QJS" -eq 1 ]; then
             EXTRA_FLAGS=(-D__USE_MINGW_ANSI_STDIO=0)
         fi
         for f in "${QJS_SRCS[@]}"; do
-            "${ZIG_ARR[@]}" cc -target "$ZIG_TRIPLE" -O2 -g0 -DNDEBUG -D_GNU_SOURCE -w \
+            FILE_FLAGS=(-Os)
+            if [ "$f" = "qjs_linux_static" ]; then
+                FILE_FLAGS=(-O2 -fno-builtin -fvisibility=hidden)
+            fi
+            "${ZIG_ARR[@]}" cc -target "$ZIG_TRIPLE" "${FILE_FLAGS[@]}" -g0 -DNDEBUG -D_GNU_SOURCE -w \
                 -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions \
                 "${EXTRA_FLAGS[@]}" \
                 -I "$ROOT/third_party/quickjs-ng" \
@@ -181,7 +187,11 @@ if [ "$NEED_QJS" -eq 1 ]; then
             EXTRA_FLAGS=(-D__USE_MINGW_ANSI_STDIO=0)
         fi
         for f in "${QJS_SRCS[@]}"; do
-            cc -O3 -DNDEBUG -D_GNU_SOURCE -w \
+            FILE_FLAGS=(-Os)
+            if [ "$f" = "qjs_linux_static" ]; then
+                FILE_FLAGS=(-O2 -fno-builtin -fvisibility=hidden)
+            fi
+            cc "${FILE_FLAGS[@]}" -DNDEBUG -D_GNU_SOURCE -w \
                 -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
                 "${EXTRA_FLAGS[@]}" \
                 -I "$ROOT/third_party/quickjs-ng" \

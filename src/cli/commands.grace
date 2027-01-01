@@ -150,6 +150,7 @@ pub fn cmd_log(mut k: kernel.Kernel, rest: StrVec, session_flag: str) -> i64 {
     cmd_log_store(mut k.store, rest, session_flag)
 }
 
+@cold
 pub fn cmd_rewind(mut k: kernel.Kernel, rest: StrVec, session_flag: str) -> i64 with fs.Read + fs.Write {
     var target = ""
     var files = true
@@ -259,6 +260,7 @@ pub fn serve_models_json(mut k: kernel.Kernel) -> str with fs.Read {
     sb.finish()
 }
 
+@cold
 pub fn cmd_serve(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     var opts = serve.default_options()
     opts.has_models_fn = true
@@ -294,6 +296,7 @@ pub fn cmd_serve(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Wr
     serve.run(mut k, opts)
 }
 
+@cold
 pub fn cmd_replay(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     if rest.len() < 1 {
         eprintln("usage: oi replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]")
@@ -403,6 +406,7 @@ pub fn cmd_doctor(mut k: kernel.Kernel) -> i64 with fs.Read + fs.Write {
     0
 }
 
+@cold
 pub fn cmd_secret(env: Dict, rest: StrVec) -> i64 with fs.Read + fs.Write {
     if rest.len() != 2 || !str.eq(rest.get(0), "set") {
         eprintln("usage: oi secret set <name>   (value is read from stdin)")
@@ -555,6 +559,7 @@ pub fn model_rows(k: kernel.Kernel, query_lower: str, all: bool, keyed: StrVec) 
     rows
 }
 
+@cold
 pub fn cmd_models(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     var query = ""
     var do_refresh = false

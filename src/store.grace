@@ -65,6 +65,11 @@ pub struct EventList {
     pub payloads: StrVec,
 }
 
+pub struct PathDelta {
+    pub connected: bool,
+    pub events: EventList,
+}
+
 pub struct SessionList {
     pub ids: StrVec,
     pub created_nss: Vec[i64],
@@ -226,6 +231,24 @@ impl EventList {
 
     pub fn len(self) -> i64 { self.ids.len() }
 
+    pub fn append_from(mut self, other: EventList) {
+        let n = other.len()
+        var i: i64 = 0
+        while i < n {
+            self.ids.push(other.ids.get(i))
+            self.parent_ids.push(other.parent_ids.get(i))
+            self.session_ids.push(other.session_ids.get(i))
+            self.ts_nss.push(other.ts_nss[i])
+            self.kinds.push(other.kinds.get(i))
+            self.plugin_ids.push(other.plugin_ids.get(i))
+            self.tokens_ins.push(other.tokens_ins[i])
+            self.tokens_outs.push(other.tokens_outs[i])
+            self.tainteds.push(other.tainteds[i])
+            self.payloads.push(other.payloads.get(i))
+            i += 1
+        }
+    }
+
     pub fn get(self, i: i64) -> Event {
         Event {
             found: true,
@@ -245,6 +268,24 @@ impl EventList {
 
 impl SessionList {
     pub fn len(self) -> i64 { self.ids.len() }
+
+    pub fn append_from(mut self, other: EventList) {
+        let n = other.len()
+        var i: i64 = 0
+        while i < n {
+            self.ids.push(other.ids.get(i))
+            self.parent_ids.push(other.parent_ids.get(i))
+            self.session_ids.push(other.session_ids.get(i))
+            self.ts_nss.push(other.ts_nss[i])
+            self.kinds.push(other.kinds.get(i))
+            self.plugin_ids.push(other.plugin_ids.get(i))
+            self.tokens_ins.push(other.tokens_ins[i])
+            self.tokens_outs.push(other.tokens_outs[i])
+            self.tainteds.push(other.tainteds[i])
+            self.payloads.push(other.payloads.get(i))
+            i += 1
+        }
+    }
 
     pub fn get(self, i: i64) -> SessionInfo {
         SessionInfo {
@@ -277,21 +318,22 @@ fn read_session_row(rows: SqliteRows, r: i64) -> SessionInfo {
     }
 }
 
-fn read_session_list(rows: SqliteRows) -> SessionList {
+fn read_session_list(mut rows: SqliteRows) -> SessionList {
     var out = empty_session_list()
     var r: i64 = 0
     while r < rows.len() {
-        out.ids.push(rows.str(r, 0))
+        push_col(mut out.ids, rows, r, 0)
         out.created_nss.push(rows.i64(r, 1))
-        out.heads.push(rows.str(r, 2))
-        out.cwds.push(rows.str(r, 3))
-        out.titles.push(rows.str(r, 4))
+        push_col(mut out.heads, rows, r, 2)
+        push_col(mut out.cwds, rows, r, 3)
+        push_col(mut out.titles, rows, r, 4)
         out.n_eventss.push(rows.i64(r, 5))
-        out.parent_sessions.push(rows.str(r, 6))
-        out.spawn_events.push(rows.str(r, 7))
-        out.agents.push(rows.str(r, 8))
+        push_col(mut out.parent_sessions, rows, r, 6)
+        push_col(mut out.spawn_events, rows, r, 7)
+        push_col(mut out.agents, rows, r, 8)
         r += 1
     }
+    rows.free()
     out
 }
 
@@ -361,7 +403,7 @@ pub fn open_readonly(db_path: str) -> Store with fs.Read {
     if str.eq(db_path, ":memory:") || !fs.exists(db_path) {
         return make_store(take sqlite.open_memory(), false, "not found", false, false)
     }
-    var db = sqlite.open_snapshot(db_path)
+    var db = sqlite.open_readonly(db_path)
     if !db.is_valid() {
         let msg = "cannot open " + db_path
         return make_store(take db, false, msg, false, false)
@@ -532,13 +574,15 @@ impl Store {
     pub fn list_sessions(mut self, limit: i64) -> SessionList {
         var st = self.db.prepare(SESSION_COLS + " WHERE parent_session IS NULL ORDER BY id DESC LIMIT ?")
         let _ = st.arg_i64(limit)
-        read_session_list(st.query())
+        var rows = st.query()
+        read_session_list(mut rows)
     }
 
     pub fn list_sessions_in(mut self, cwd: str, limit: i64) -> SessionList {
         var st = self.db.prepare(SESSION_COLS + " WHERE parent_session IS NULL AND cwd = ? ORDER BY id DESC LIMIT ?")
         let _ = st.arg_str(cwd).arg_i64(limit)
-        read_session_list(st.query())
+        var rows = st.query()
+        read_session_list(mut rows)
     }
 
     pub fn list_projects(mut self) -> ProjectList {
@@ -581,13 +625,15 @@ impl Store {
     pub fn children(mut self, sid: str) -> SessionList {
         var st = self.db.prepare(SESSION_COLS + " WHERE parent_session = ? ORDER BY id")
         let _ = st.arg_str(sid)
-        read_session_list(st.query())
+        var rows = st.query()
+        read_session_list(mut rows)
     }
 
     pub fn children_meta(mut self, sid: str) -> SessionList {
         var st = self.db.prepare(SESSION_META_COLS + " WHERE parent_session = ? ORDER BY id")
         let _ = st.arg_str(sid)
-        read_session_list(st.query())
+        var rows = st.query()
+        read_session_list(mut rows)
     }
 
     pub fn descendants(mut self, sid: str) -> SessionList {
@@ -815,44 +861,162 @@ impl Store {
     }
 
     pub fn head_has_parent(mut self, sid: str) -> bool {
-        var st = self.db.prepare("SELECT e.parent_id IS NOT NULL FROM sessions s JOIN events e ON e.id = s.head WHERE s.id = ?")
-        let _ = st.arg_str(sid)
-        let r = st.query()
-        r.len() > 0 && r.i64(0, 0) != 0
+        let sh = self.get_session_head(sid)
+        if !sh.found || str.len(sh.head) == 0 {
+            if sh.found { util.release(sh.id); util.release(sh.head) }
+            return false
+        }
+        var st = self.db.prepare("SELECT parent_id FROM events WHERE id = ?")
+        let _ = st.arg_str(sh.head)
+        util.release(sh.id)
+        util.release(sh.head)
+        var r = st.query()
+        var ok = false
+        if r.len() > 0 {
+            let p = r.str(0, 0)
+            ok = str.len(p) > 0
+            util.release(p)
+        }
+        r.free()
+        ok
     }
 
     pub fn latest_event_on_head_path(mut self, sid: str, kind: str) -> Event {
-        var st = self.db.prepare(
-            "WITH RECURSIVE path(id, depth) AS (" +
-            "SELECT head, 0 FROM sessions WHERE id = ? AND head IS NOT NULL " +
-            "UNION ALL " +
-            "SELECT e.parent_id, p.depth + 1 FROM events e JOIN path p ON e.id = p.id WHERE e.parent_id IS NOT NULL" +
-            ") SELECT " + EVENT_COLS + " FROM events JOIN path USING(id) WHERE events.kind = ? ORDER BY path.depth ASC LIMIT 1"
-        )
-        let _ = st.arg_str(sid).arg_str(kind)
-        let r = st.query()
-        if r.len() > 0 { return read_event_row(r, 0) }
+        let sh = self.get_session_head(sid)
+        if !sh.found || str.len(sh.head) == 0 {
+            if sh.found { util.release(sh.id); util.release(sh.head) }
+            return empty_event()
+        }
+        var cur_buf = StrVec.new()
+        cur_buf.push(sh.head)
+        util.release(sh.id)
+        util.release(sh.head)
+        var guard: i64 = 0
+        while guard < 100000 {
+            let cur = cur_buf.get(0)
+            if str.len(cur) == 0 { break }
+            var st = self.db.prepare("SELECT " + EVENT_COLS + " FROM events WHERE id = ?")
+            let _ = st.arg_str(cur)
+            var r = st.query()
+            if r.len() == 0 { r.free(); break }
+            let k = r.str(0, 4)
+            let matched = str.eq(k, kind)
+            util.release(k)
+            if matched {
+                let ev = read_event_row(r, 0)
+                r.free()
+                return ev
+            }
+            let pid = r.str(0, 1)
+            cur_buf.set(0, pid)
+            util.release(pid)
+            r.free()
+            guard += 1
+        }
         empty_event()
+    }
+
+    fn walk_path_backwards(mut self, start_id: str, stop_parent: str) -> EventList {
+        var rev = empty_event_list()
+        if str.len(start_id) == 0 { return rev }
+        var cur_idx: i64 = -1
+        var guard: i64 = 0
+        while guard < 100000 {
+            var st = self.db.prepare("SELECT " + EVENT_COLS + " FROM events WHERE id = ?")
+            if cur_idx < 0 {
+                let _ = st.arg_str(start_id)
+            } else {
+                let nxt = rev.parent_ids.get(cur_idx)
+                let _ = st.arg_str(nxt)
+            }
+            var r = st.query()
+            if r.len() == 0 {
+                r.free()
+                break
+            }
+            push_col(mut rev.ids, r, 0, 0)
+            push_col(mut rev.parent_ids, r, 0, 1)
+            push_col(mut rev.session_ids, r, 0, 2)
+            rev.ts_nss.push(r.i64(0, 3))
+            push_col(mut rev.kinds, r, 0, 4)
+            push_col(mut rev.plugin_ids, r, 0, 5)
+            rev.tokens_ins.push(r.i64(0, 6))
+            rev.tokens_outs.push(r.i64(0, 7))
+            rev.tainteds.push(r.i64(0, 8))
+            let payload = r.str(0, 9)
+            let text = util.valid_utf8(payload)
+            rev.payloads.push(text)
+            util.release(payload)
+            r.free()
+            cur_idx = rev.len() - 1
+            let pid = rev.parent_ids.get(cur_idx)
+            if str.len(pid) == 0 || (str.len(stop_parent) > 0 && str.eq(pid, stop_parent)) {
+                break
+            }
+            guard += 1
+        }
+        let n = rev.len()
+        var lo: i64 = 0
+        var hi = n - 1
+        while lo < hi {
+            let tid = rev.ids.get(lo); rev.ids.set(lo, rev.ids.get(hi)); rev.ids.set(hi, tid)
+            let tpid = rev.parent_ids.get(lo); rev.parent_ids.set(lo, rev.parent_ids.get(hi)); rev.parent_ids.set(hi, tpid)
+            let tsid = rev.session_ids.get(lo); rev.session_ids.set(lo, rev.session_ids.get(hi)); rev.session_ids.set(hi, tsid)
+            let tts = rev.ts_nss[lo]; rev.ts_nss[lo] = rev.ts_nss[hi]; rev.ts_nss[hi] = tts
+            let tk = rev.kinds.get(lo); rev.kinds.set(lo, rev.kinds.get(hi)); rev.kinds.set(hi, tk)
+            let tpl = rev.plugin_ids.get(lo); rev.plugin_ids.set(lo, rev.plugin_ids.get(hi)); rev.plugin_ids.set(hi, tpl)
+            let tti = rev.tokens_ins[lo]; rev.tokens_ins[lo] = rev.tokens_ins[hi]; rev.tokens_ins[hi] = tti
+            let tto = rev.tokens_outs[lo]; rev.tokens_outs[lo] = rev.tokens_outs[hi]; rev.tokens_outs[hi] = tto
+            let tta = rev.tainteds[lo]; rev.tainteds[lo] = rev.tainteds[hi]; rev.tainteds[hi] = tta
+            let tpy = rev.payloads.get(lo); rev.payloads.set(lo, rev.payloads.get(hi)); rev.payloads.set(hi, tpy)
+            lo += 1
+            hi -= 1
+        }
+        rev
     }
 
     pub fn path(mut self, leaf: str) -> EventList {
         if str.len(leaf) == 0 { return empty_event_list() }
-        var st = self.db.prepare(
-            "WITH RECURSIVE path(id, depth) AS (" +
-            "SELECT id, 0 FROM events WHERE id = ? " +
-            "UNION ALL " +
-            "SELECT e.parent_id, p.depth + 1 FROM events e JOIN path p ON e.id = p.id WHERE e.parent_id IS NOT NULL" +
-            ") SELECT " + EVENT_COLS + " FROM events JOIN path USING(id) ORDER BY path.depth DESC"
-        )
-        let _ = st.arg_str(leaf)
-        var rows = st.query()
-        read_event_list(mut rows)
+        self.walk_path_backwards(leaf, "")
     }
 
     pub fn head_path(mut self, sid: str) -> EventList {
         let sh = self.get_session_head(sid)
         if !sh.found { return empty_event_list() }
-        self.path(sh.head)
+        let out = self.path(sh.head)
+        util.release(sh.id)
+        util.release(sh.head)
+        out
+    }
+
+    /// Incremental head path fetch: walks backwards from session head, stopping right before `stop_id`.
+    /// When `connected` is true, `events` holds only the new events strictly after `stop_id`.
+    /// When `connected` is false (rewind/branch/empty), `events` holds the full root-to-head path.
+    pub fn path_since(mut self, sid: str, stop_id: str) -> PathDelta {
+        let sh = self.get_session_head(sid)
+        if !sh.found || str.len(sh.head) == 0 {
+            if sh.found {
+                util.release(sh.id)
+                util.release(sh.head)
+            }
+            return PathDelta { connected: str.len(stop_id) == 0, events: empty_event_list() }
+        }
+        if str.len(stop_id) > 0 && str.eq(sh.head, stop_id) {
+            util.release(sh.id)
+            util.release(sh.head)
+            return PathDelta { connected: true, events: empty_event_list() }
+        }
+        if str.len(stop_id) == 0 {
+            let full = self.path(sh.head)
+            util.release(sh.id)
+            util.release(sh.head)
+            return PathDelta { connected: false, events: full }
+        }
+        let evs = self.walk_path_backwards(sh.head, stop_id)
+        util.release(sh.id)
+        util.release(sh.head)
+        let conn = evs.len() > 0 && str.eq(evs.parent_ids.get(0), stop_id)
+        PathDelta { connected: conn, events: evs }
     }
 
     pub fn all_events(mut self, sid: str) -> EventList {

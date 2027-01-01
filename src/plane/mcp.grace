@@ -795,6 +795,7 @@ fn rendered_envelope(mut r: Rendered) -> str {
     sb.finish()
 }
 
+@cold
 pub fn render_tool_result(doc: JsonDoc, res_idx: i64) -> str {
     var r = new_rendered()
     let ci = doc.obj_find(res_idx, "content")
@@ -813,6 +814,7 @@ pub fn render_tool_result(doc: JsonDoc, res_idx: i64) -> str {
     rendered_envelope(mut r)
 }
 
+@cold
 pub fn render_resource_contents(doc: JsonDoc, res_idx: i64) -> str {
     var r = new_rendered()
     let ci = doc.obj_find(res_idx, "contents")
@@ -833,6 +835,7 @@ pub fn render_resource_contents(doc: JsonDoc, res_idx: i64) -> str {
     rendered_envelope(mut r)
 }
 
+@cold
 pub fn render_prompt(doc: JsonDoc, res_idx: i64) -> str {
     var imgs = StringBuilder.new()
     var has_imgs = false
@@ -993,6 +996,7 @@ fn empty_spec() -> ServerSpec {
     }
 }
 
+@cold
 pub fn parse_acp_server(doc: JsonDoc, sv_idx: i64, untyped: str) -> ParsedAcpServer {
     if doc.node_kind(sv_idx) != json_util.J_OBJECT {
         return ParsedAcpServer { err: "each MCP server must be an object", spec: empty_spec() }
@@ -1171,25 +1175,30 @@ impl Supervisor {
         let proj_path = util.path_join3(cfg.cwd, ".oi", "mcp.json")
 
         let first0 = self.servers.len()
-        let err0 = self.load_file(user_path, cfg)
-        if str.len(err0) > 0 { return err0 }
-        var i = first0
-        while i < self.servers.len() {
-            self.servers[i].spec.project = 0
-            i += 1
+        if fs.exists(user_path) {
+            let err0 = self.load_file(user_path, cfg)
+            if str.len(err0) > 0 { return err0 }
+            var i = first0
+            while i < self.servers.len() {
+                self.servers[i].spec.project = 0
+                i += 1
+            }
         }
 
         let first1 = self.servers.len()
-        let err1 = self.load_file(proj_path, cfg)
-        if str.len(err1) > 0 { return err1 }
-        i = first1
-        while i < self.servers.len() {
-            self.servers[i].spec.project = startup
-            i += 1
+        if fs.exists(proj_path) {
+            let err1 = self.load_file(proj_path, cfg)
+            if str.len(err1) > 0 { return err1 }
+            var i = first1
+            while i < self.servers.len() {
+                self.servers[i].spec.project = startup
+                i += 1
+            }
         }
         ""
     }
 
+    @cold
     fn load_file(mut self, path: str, cfg: config.Config) -> str with fs.Read {
         if !fs.exists(path) { return "" }
         let data = fs.read_text(path)
@@ -1220,6 +1229,12 @@ impl Supervisor {
         if self.projects.len() == before { return "" }
         let dir = self.projects.get(pid - 1)
         let path = util.path_join3(dir, ".oi", "mcp.json")
+        if !fs.exists(path) { return "" }
+        self.ensure_project_load(pid, dir, path, cfg)
+    }
+
+    @cold
+    fn ensure_project_load(mut self, pid: i64, dir: str, path: str, cfg: config.Config) -> str with fs.Read {
         var tmp = new_supervisor()
         let err = tmp.load_file(path, cfg)
         if str.len(err) > 0 {
@@ -1237,6 +1252,7 @@ impl Supervisor {
         ""
     }
 
+    @cold
     pub fn add_server(mut self, name: str, doc: JsonDoc, sv_idx: i64, cfg: config.Config) -> str {
         if str.len(name) == 0 { return "server names may not be empty" }
         if !valid_server_name(name) { return "server names may only use [A-Za-z0-9-]" }
@@ -1413,6 +1429,7 @@ impl Supervisor {
         self.parse_acp_list(doc, 0, cwd, untyped, mut tmp)
     }
 
+    @cold
     pub fn add_acp_servers(
         mut self,
         env: Dict,
@@ -1496,6 +1513,7 @@ impl Supervisor {
         }
     }
 
+    @cold
     pub fn close_session(mut self, env: Dict, sid: str) with fs.Read {
         self.drop_session(sid)
         self.retire_unused(env)
@@ -1520,6 +1538,7 @@ impl Supervisor {
         }
     }
 
+    @cold
     pub fn all_rows(self, mut st: store.Store, who: engine_types.SessionRef) -> Vec[CatalogRow] {
         var out = Vec[CatalogRow].new()
         var i: i64 = 0
@@ -1544,6 +1563,7 @@ impl Supervisor {
         out
     }
 
+    @cold
     pub fn lookup(self, mut st: store.Store, full: str, who: engine_types.SessionRef) -> CatalogRow {
         let sp = split_name(full)
         if !sp.ok { return CatalogRow { server: "", name: "", description: "", schema: "" } }
@@ -1565,6 +1585,7 @@ impl Supervisor {
         CatalogRow { server: "", name: "", description: "", schema: "" }
     }
 
+    @cold
     pub fn info(self, name: str) -> ServerInfo {
         let idx = self.find_server(name)
         if idx < 0 {
@@ -1590,6 +1611,12 @@ impl Supervisor {
     }
 
     pub fn instructions(self, who: engine_types.SessionRef) -> str {
+        if self.servers.len() == 0 { return "" }
+        self.instructions_active(who)
+    }
+
+    @cold
+    fn instructions_active(self, who: engine_types.SessionRef) -> str {
         var sb = StringBuilder.new()
         var any = false
         var i: i64 = 0
@@ -1612,6 +1639,7 @@ impl Supervisor {
         sb.finish()
     }
 
+    @cold
     pub fn prepare_server(
         mut self,
         idx: i64,
@@ -1647,6 +1675,7 @@ impl Supervisor {
         self.servers[idx].spec.argv = take wrapped
     }
 
+    @cold
     pub fn drain_signals(self, idx: i64) -> DrainedSignals {
         if idx < 0 || idx >= self.servers.len() {
             return DrainedSignals { secret_names: StrVec.new(), secret_vals: StrVec.new(), warnings: StrVec.new() }
@@ -1663,6 +1692,7 @@ impl Supervisor {
         out
     }
 
+    @cold
     pub fn apply_list_changed(self, idx: i64, mut st: store.Store) {
         if idx < 0 || idx >= self.servers.len() { return }
         if self.servers[idx].tools_changed.get().swap(false) {
@@ -1677,6 +1707,12 @@ impl Supervisor {
     }
 
     pub fn shutdown(mut self, env: Dict) with fs.Read {
+        if self.servers.len() == 0 { return }
+        self.shutdown_active(env)
+    }
+
+    @cold
+    fn shutdown_active(mut self, env: Dict) with fs.Read {
         var i: i64 = 0
         while i < self.servers.len() {
             var g = self.servers[i].conn.get().lock()
@@ -3489,6 +3525,7 @@ pub struct WorkerOutcome {
 }
 
 /// Fetches a server's `tools/list` catalog (worker-safe).
+@cold
 pub fn worker_fetch_catalog(
     spec: ServerSpec,
     env: Dict,
@@ -3571,6 +3608,7 @@ pub fn worker_fetch_catalog(
 }
 
 /// Calls a tool on a server (worker-safe).
+@cold
 pub fn worker_call_tool(
     spec: ServerSpec,
     env: Dict,
@@ -3647,6 +3685,7 @@ fn refresh_tool_schema(
 }
 
 /// Reads a resource from a server (worker-safe).
+@cold
 pub fn worker_read_resource(
     spec: ServerSpec,
     env: Dict,
@@ -3706,6 +3745,7 @@ pub fn worker_read_resource(
 }
 
 /// Expands a prompt from a server (worker-safe).
+@cold
 pub fn worker_get_prompt(
     spec: ServerSpec,
     env: Dict,
@@ -3741,6 +3781,7 @@ pub fn worker_get_prompt(
 }
 
 /// Lists resources or prompts of one server (worker-safe). Returns comma-separated JSON rows.
+@cold
 pub fn worker_list_items(
     spec: ServerSpec,
     env: Dict,

@@ -121,16 +121,19 @@ pub fn is_expired(t: OAuthTokens, now_sec: i64) -> bool {
     str.len(t.access_token) == 0 || (t.expires_at != 0 && now_sec + 30 >= t.expires_at)
 }
 
+@cold
 pub fn load_tokens(env: Dict, server: str) -> OAuthTokens with fs.Read {
     let text = secrets.keychain_get(env, item_name(server))
     if str.len(text) == 0 { return empty_tokens() }
     parse_tokens(text)
 }
 
+@cold
 pub fn save_tokens(env: Dict, server: str, t: OAuthTokens) -> bool with fs.Read + fs.Write {
     secrets.keychain_set(env, item_name(server), tokens_to_json(t))
 }
 
+@cold
 pub fn remove_tokens(env: Dict, server: str) -> bool with fs.Read + fs.Write {
     secrets.keychain_delete(env, item_name(server))
 }
@@ -341,6 +344,7 @@ fn get_json_str(env: Dict, url: str, cancel: scope.CancelToken) -> str with fs.R
     r.body_str
 }
 
+@cold
 pub fn discover_issuer(env: Dict, server_url: str, www_auth: str, cancel: scope.CancelToken) -> str with fs.Read {
     var prm_raw = ""
     let hinted = auth_param(www_auth, "resource_metadata")
@@ -361,6 +365,7 @@ pub fn discover_issuer(env: Dict, server_url: str, www_auth: str, cancel: scope.
     ""
 }
 
+@cold
 pub fn discover(env: Dict, server_url: str, www_auth: str, cancel: scope.CancelToken) -> Discovery with fs.Read {
     var prm_raw = ""
     let hinted = auth_param(www_auth, "resource_metadata")
@@ -509,6 +514,7 @@ fn token_request(env: Dict, mut t: OAuthTokens, keys_in: StrVec, vals_in: StrVec
     apply_token_response(mut t, r.body_str, now_s())
 }
 
+@cold
 pub fn refresh_tokens(env: Dict, mut t: OAuthTokens, cancel: scope.CancelToken) -> str with fs.Read {
     if str.len(t.refresh_token) == 0 { return "no refresh token" }
     if str.len(t.token_endpoint) == 0 { return "no token endpoint recorded" }
@@ -540,6 +546,7 @@ pub fn listener_port(l: TcpListener) -> i64 {
     str.parse_i64_or(str.slice(addr, col + 1, str.len(addr)), 0)
 }
 
+@cold
 pub fn await_callback(
     listener: TcpListener,
     state: str,
@@ -647,6 +654,7 @@ fn configured_auth_method(auth_methods_json: str, has_secret: bool) -> str {
 }
 
 /// Runs the interactive MCP OAuth 2.1 browser flow (`oi mcp login`) and persists tokens.
+@cold
 pub fn login_mcp(env: Dict, t: LoginTarget, cancel: scope.CancelToken) -> str with fs.Read + fs.Write {
     var hdrs = "MCP-Protocol-Version: 2026-07-28\nMCP-Method: server/discover\nAccept: application/json, text/event-stream\n"
     if str.len(t.extra_headers) > 0 { hdrs = t.extra_headers + hdrs }
