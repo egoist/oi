@@ -86,7 +86,8 @@ fn write_session_json(
     let evs = st.all_events(info.id)
     var i: i64 = 0
     while i < evs.len() {
-        collect_event_hashes(evs.payloads.get(i), mut hashes, mut seen)
+        let pay_text = evs.payloads.get(i) // named, so that Grace frees it
+        collect_event_hashes(pay_text, mut hashes, mut seen)
         i += 1
     }
     sb.push_str("{\"id\":")
@@ -567,7 +568,8 @@ fn walk_tree(
         var kp = str.len(ev_kind)
         while kp < 11 { sb.push_byte(32); kp += 1 }
         sb.push_byte(32)
-        sb.push_str(event_summary_fields(ev_kind, evs.payloads.get(cur), 90))
+        let pay_text = evs.payloads.get(cur) // named, so that Grace frees it
+        sb.push_str(event_summary_fields(ev_kind, pay_text, 90))
         sb.push_byte(10)
 
         let first_kid = child_head[cur]

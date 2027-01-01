@@ -180,6 +180,13 @@ pub fn empty_session_list() -> SessionList {
 }
 
 impl EventList {
+    /// Frees the contents, for a list that is about to be replaced.
+    pub fn clear(mut self) {
+        self.ids.clear(); self.parent_ids.clear(); self.session_ids.clear(); self.ts_nss.clear()
+        self.kinds.clear(); self.plugin_ids.clear(); self.tokens_ins.clear(); self.tokens_outs.clear()
+        self.tainteds.clear(); self.payloads.clear()
+    }
+
     pub fn len(self) -> i64 { self.ids.len() }
 
     pub fn get(self, i: i64) -> Event {
@@ -251,7 +258,17 @@ fn read_session_list(rows: SqliteRows) -> SessionList {
     out
 }
 
+/// Appends a text column. `rows.str` hands out a copy that Grace does not free.
+fn push_col(mut out: StrVec, rows: SqliteRows, r: i64, c: i64) {
+    let t = rows.str(r, c)
+    out.push(t)
+    util.release(t)
+}
+
 fn read_event_row(rows: SqliteRows, r: i64) -> Event {
+    let payload = rows.str(r, 9)
+    let text = util.valid_utf8(payload) // events saved by oi <= 0.2.0 can hold raw bytes
+    util.release(payload)
     Event {
         found: true,
         id: rows.str(r, 0),
@@ -263,26 +280,31 @@ fn read_event_row(rows: SqliteRows, r: i64) -> Event {
         tokens_in: rows.i64(r, 6),
         tokens_out: rows.i64(r, 7),
         tainted: rows.i64(r, 8) != 0,
-        payload: util.valid_utf8(rows.str(r, 9)), // events saved by oi <= 0.2.0 can hold raw bytes
+        payload: text,
     }
 }
 
-fn read_event_list(rows: SqliteRows) -> EventList {
+/// Reads and frees `rows`.
+fn read_event_list(mut rows: SqliteRows) -> EventList {
     var out = empty_event_list()
     var r: i64 = 0
     while r < rows.len() {
-        out.ids.push(rows.str(r, 0))
-        out.parent_ids.push(rows.str(r, 1))
-        out.session_ids.push(rows.str(r, 2))
+        push_col(mut out.ids, rows, r, 0)
+        push_col(mut out.parent_ids, rows, r, 1)
+        push_col(mut out.session_ids, rows, r, 2)
         out.ts_nss.push(rows.i64(r, 3))
-        out.kinds.push(rows.str(r, 4))
-        out.plugin_ids.push(rows.str(r, 5))
+        push_col(mut out.kinds, rows, r, 4)
+        push_col(mut out.plugin_ids, rows, r, 5)
         out.tokens_ins.push(rows.i64(r, 6))
         out.tokens_outs.push(rows.i64(r, 7))
         out.tainteds.push(rows.i64(r, 8))
-        out.payloads.push(util.valid_utf8(rows.str(r, 9)))
+        let payload = rows.str(r, 9)
+        let text = util.valid_utf8(payload)
+        out.payloads.push(text)
+        util.release(payload)
         r += 1
     }
+    rows.free()
     out
 }
 
@@ -776,7 +798,8 @@ impl Store {
             ") SELECT " + EVENT_COLS + " FROM events JOIN path USING(id) ORDER BY path.depth DESC"
         )
         let _ = st.arg_str(leaf)
-        read_event_list(st.query())
+        var rows = st.query()
+        read_event_list(mut rows)
     }
 
     pub fn head_path(mut self, sid: str) -> EventList {
@@ -788,7 +811,8 @@ impl Store {
     pub fn all_events(mut self, sid: str) -> EventList {
         var st = self.db.prepare("SELECT " + EVENT_COLS + " FROM events WHERE session_id = ? ORDER BY id")
         let _ = st.arg_str(sid)
-        read_event_list(st.query())
+        var rows = st.query()
+        read_event_list(mut rows)
     }
 
     pub fn put_blob(mut self, data: Bytes) -> str {

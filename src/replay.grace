@@ -138,7 +138,8 @@ fn run_variant(
         turns += 1
         var r = engine_types.empty_turn_result()
         if is_user {
-            let doc = json.parse(path.payloads.get(i))
+            let pay_text = path.payloads.get(i) // named, so that Grace frees it
+            let doc = json.parse(pay_text)
             if !doc.is_valid() { i += 1; continue }
             var po = kernel.prompt_options(sid, doc.obj_get_str(0, "text"))
             po.expand = false

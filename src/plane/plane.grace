@@ -1098,9 +1098,10 @@ impl Plane {
         var act_names = StrVec.new()
         i = 0
         while i < path.len() {
-            let ev = path.get(i)
-            if str.eq(ev.kind, "tools_activated") {
-                let doc = json.parse(ev.payload)
+            // Not `path.get(i)`: it copies every event's text, on every step
+            if str.eq(path.kinds.get(i), "tools_activated") {
+                let pay_text = path.payloads.get(i)
+                let doc = json.parse(pay_text)
                 if doc.is_valid() {
                     let ni = doc.obj_find(0, "names")
                     if ni >= 0 && doc.node_kind(ni) == json_util.J_ARRAY {

@@ -359,7 +359,8 @@ fn last_assistant_report(mut k: kernel.Kernel, sid: str) -> str {
     while i > 0 {
         i -= 1
         if str.eq(path.kinds.get(i), "assistant") {
-            let doc = json.parse(path.payloads.get(i))
+            let pay_text = path.payloads.get(i) // named, so that Grace frees it
+            let doc = json.parse(pay_text)
             if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT {
                 let ci = doc.obj_find(0, "content")
                 if ci >= 0 && doc.node_kind(ci) == json_util.J_ARRAY {

@@ -326,7 +326,8 @@ fn find_key(mut k: kernel.Kernel, sid: str, key: str) -> str {
     var i: i64 = 0
     while i < evs.len() {
         if str.eq(evs.kinds.get(i), "user") {
-            let doc = json.parse(evs.payloads.get(i))
+            let pay_text = evs.payloads.get(i) // named, so that Grace frees it
+            let doc = json.parse(pay_text)
             if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT {
                 if str.eq(json_util.obj_str_or(doc, 0, "key", ""), key) {
                     return evs.ids.get(i)

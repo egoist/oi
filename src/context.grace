@@ -155,7 +155,8 @@ pub fn anchored(path: store.EventList) -> i64 {
         if str.eq(k, "assistant") && path.tokens_ins[i] > 0 {
             return path.tokens_ins[i] + path.tokens_outs[i] + tail
         }
-        tail += event_tokens(k, path.payloads.get(i))
+        let pay_text = path.payloads.get(i) // named, so that Grace frees it
+        tail += event_tokens(k, pay_text)
     }
     -1
 }
@@ -192,7 +193,8 @@ pub fn visible(path: store.EventList) -> Visible {
     while i > 0 {
         i -= 1
         if !str.eq(path.kinds.get(i), "compaction") { continue }
-        let doc = json.parse(path.payloads.get(i))
+        let pay_text = path.payloads.get(i) // named, so that Grace frees it
+        let doc = json.parse(pay_text)
         let keep = if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT { doc.obj_get_str(0, "keep_from") } else { "" }
         var start = i + 1
         if str.len(keep) > 0 {
@@ -235,7 +237,8 @@ pub fn choose_cut(path: store.EventList, start: i64, budget: i64) -> i64 {
     var i = path.len()
     while i > start {
         i -= 1
-        acc += event_tokens(path.kinds.get(i), path.payloads.get(i))
+        let pay_text = path.payloads.get(i) // named, so that Grace frees it
+        acc += event_tokens(path.kinds.get(i), pay_text)
         if acc > budget { break }
         if i < cut && is_boundary(path.kinds.get(i)) { cut = i }
     }
@@ -501,7 +504,8 @@ pub fn transcript(prev_summary: str, path: store.EventList, from_idx: i64, skip_
         if idx == skip_idx { continue }
         let k = path.kinds.get(idx)
         if !is_transcript_kind(k) { continue }
-        let e = transcript_entry(k, path.payloads.get(idx))
+        let pay_text = path.payloads.get(idx) // named, so that Grace frees it
+        let e = transcript_entry(k, pay_text)
         if str.len(e) == 0 { continue }
         let n = tokens_of(str.len(e)) + 1
         if n > room {
@@ -959,13 +963,15 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
     if !vis.has_compaction {
         var i: i64 = 0
         while i < path.len() {
-            b.append_event(path.kinds.get(i), path.payloads.get(i))
+            let pay_text = path.payloads.get(i) // named, so that Grace frees it
+            b.append_event(path.kinds.get(i), pay_text)
             i += 1
         }
         let j = b.finish_json()
         return BuiltContext { json: j, tokens: b.total_tokens() }
     }
-    let sum_txt = render_summary(path.payloads.get(vis.compaction))
+    let pay_text = path.payloads.get(vis.compaction) // named, so that Grace frees it
+    let sum_txt = render_summary(pay_text)
     b.block_tokens += tokens_of(str.len(sum_txt))
     var sum_blks = StrVec.new()
     sum_blks.push(text_block_json(sum_txt))
@@ -974,7 +980,8 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
     var i: i64 = 0
     while i < vis.start {
         if str.eq(path.kinds.get(i), "tools_activated") {
-            let doc = json.parse(path.payloads.get(i))
+            let pay_text = path.payloads.get(i) // named, so that Grace frees it
+            let doc = json.parse(pay_text)
             if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT {
                 let ns = json_util.arr_strings(doc, doc.obj_find(0, "names"))
                 var j: i64 = 0
@@ -986,7 +993,8 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
     i = vis.start
     while i < path.len() {
         if i != vis.compaction {
-            b.append_event(path.kinds.get(i), path.payloads.get(i))
+            let pay_text = path.payloads.get(i) // named, so that Grace frees it
+            b.append_event(path.kinds.get(i), pay_text)
         }
         i += 1
     }
@@ -1092,7 +1100,8 @@ pub fn last_report(path: store.EventList, sid: str) -> str {
         i -= 1
         if !str.eq(path.session_ids.get(i), sid) { break }
         if !str.eq(path.kinds.get(i), "assistant") { continue }
-        let doc = json.parse(path.payloads.get(i))
+        let pay_text = path.payloads.get(i) // named, so that Grace frees it
+        let doc = json.parse(pay_text)
         if !doc.is_valid() || doc.root_kind() != json_util.J_OBJECT { continue }
         let ci = doc.obj_find(0, "content")
         if ci < 0 || doc.node_kind(ci) != json_util.J_ARRAY { continue }

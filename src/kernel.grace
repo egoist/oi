@@ -972,7 +972,8 @@ impl Kernel {
             while ei < evs.len() {
                 let k = evs.kinds.get(ei)
                 if str.eq(k, "assistant") || str.eq(k, "compaction") {
-                    let doc = json.parse(evs.payloads.get(ei))
+                    let pay_text = evs.payloads.get(ei) // named, so that Grace frees it
+                    let doc = json.parse(pay_text)
                     if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT {
                         let ui = doc.obj_find(0, "usage")
                         if ui >= 0 && doc.node_kind(ui) == json_util.J_OBJECT {
@@ -2061,7 +2062,8 @@ impl Kernel {
         if can_inc {
             var ci = self.turns[ti].built_ev_count
             while ci < path.len() {
-                self.turns[ti].msg_builder.append_event(path.kinds.get(ci), path.payloads.get(ci))
+                let pay_text = path.payloads.get(ci) // named, so that Grace frees it
+                self.turns[ti].msg_builder.append_event(path.kinds.get(ci), pay_text)
                 ci += 1
             }
             self.turns[ti].built_ev_count = path.len()
@@ -2073,7 +2075,8 @@ impl Kernel {
                 var mb = context.MsgBuilder.new()
                 var ci: i64 = 0
                 while ci < path.len() {
-                    mb.append_event(path.kinds.get(ci), path.payloads.get(ci))
+                    let pay_text = path.payloads.get(ci) // named, so that Grace frees it
+                    mb.append_event(path.kinds.get(ci), pay_text)
                     ci += 1
                 }
                 bc = mb.snapshot()
@@ -2118,9 +2121,13 @@ impl Kernel {
         }
         let anc = context.anchored(path)
         let est = if anc >= 0 { anc } else { context.tokens_of(str.len(sys_p) + str.len(tools_j)) + bc.tokens }
+        self.turns[ti].path.clear()
         self.turns[ti].path = path
+        util.release(self.turns[ti].messages_json)
         self.turns[ti].messages_json = bc.json
+        util.release(self.turns[ti].sys_prompt)
         self.turns[ti].sys_prompt = sys_p
+        util.release(self.turns[ti].tools_json)
         self.turns[ti].tools_json = tools_j
         self.turns[ti].has_step_cache = true
         self.turns[ti].estimate = est
@@ -2295,7 +2302,8 @@ impl Kernel {
             let vis = context.visible(path)
             var prev = ""
             if vis.has_compaction {
-                let d = json.parse(path.payloads.get(vis.compaction))
+                let pay_text = path.payloads.get(vis.compaction) // named, so that Grace frees it
+                let d = json.parse(pay_text)
                 if d.is_valid() { prev = d.obj_get_str(0, "summary") }
             }
             let lim6 = (context.limit(self.cfg, s.model) * 6) / 10
@@ -2340,6 +2348,7 @@ impl Kernel {
                 return
             }
             let est = self.estimate_input(sc, p)
+            self.turns[ti].path.clear()
             self.turns[ti].path = p
             self.turns[ti].estimate = est
         }
@@ -2430,6 +2439,7 @@ impl Kernel {
         }
         let p2 = self.store.head_path(s.sid)
         let e2 = self.estimate_input(sc, p2)
+        self.turns[ti].path.clear()
         self.turns[ti].path = p2
         self.turns[ti].estimate = e2
         self.turns[ti].has_step_cache = false
@@ -2449,6 +2459,7 @@ impl Kernel {
         if self.mock.active && !self.mock.has_delay {
             let sink = if stream_deltas { self.stream_sink.for_turn(tid) } else { wire_common.StreamSink.noop() }
             let res = llm.mock_complete(self.mock, self.cfg, req, sink)
+            wire_common.release_request(req)
             var c = engine_types.make_comp(comp_kind, tid, true, "", false)
             c.llm_res = res
             self.queue.push(take c)
@@ -2464,6 +2475,7 @@ impl Kernel {
         self.inflight += 1
         let _ = thread.spawn(move || {
             let res = llm.complete_stream(env_c, cfg_c, cat_c, mut secs_c, mock_c, req, sink)
+            wire_common.release_request(req)
             var c = engine_types.make_comp(comp_kind, tid, true, "", true)
             c.llm_res = res
             q.push(take c)
@@ -2476,6 +2488,7 @@ impl Kernel {
         if ti < 0 || self.turns[ti].done { return }
         let sc = self.turns[ti].scope_id
         if !self.turns[ti].has_step_cache {
+            util.release(self.turns[ti].messages_json)
             self.turns[ti].messages_json = context.build_messages(self.turns[ti].path)
         }
         if self.plane_started {
@@ -2497,6 +2510,7 @@ impl Kernel {
             if d.is_valid() && d.root_kind() == json_util.J_OBJECT {
                 let mi = d.obj_find(0, "messages")
                 if mi >= 0 && d.node_kind(mi) == json_util.J_ARRAY && d.node_len(mi) > 0 {
+                    util.release(self.turns[ti].messages_json)
                     self.turns[ti].messages_json = json_util.node_raw(d, mi)
                 }
             }
@@ -2959,7 +2973,10 @@ impl Kernel {
             if str.len(atts_raw) > 2 { sb.push_str(",\"attachments\":" + atts_raw) }
             if str.len(files_raw) > 2 { sb.push_str(",\"files\":" + files_raw) }
             sb.push_byte(125)
-            let _ = self.store.append(sid, "tool_result", sb.finish(), "", 0, 0, true)
+            let record = sb.finish()
+            let _ = self.store.append(sid, "tool_result", record, "", 0, 0, true)
+            util.release(self.turns[ti].slots[i].out_content)
+            self.turns[ti].slots[i].out_content = ""
             i += 1
         }
         if batched_tx { let _ = self.store.commit_tx() }
@@ -3798,31 +3815,43 @@ impl Kernel {
         let owner_kind = self.calls[ci].owner_kind
         let owner_id = self.calls[ci].owner_id
         let owner_sub = self.calls[ci].owner_sub
-        let raw_content = util.str_clone(self.calls[ci].out_content)
         self.calls[ci].active = false
 
         let sid = util.str_clone(self.scopes.scopes[sc].sid)
-        var content = self.secrets.redact(util.valid_utf8(raw_content))
+        // Each form of the output is released once the next one exists: it can be large, and
+        // a session makes thousands of calls
+        let valid = util.valid_utf8(self.calls[ci].out_content)
+        util.release(self.calls[ci].out_content)
+        self.calls[ci].out_content = ""
+        let full = self.secrets.redact(valid)
+        var content = ""
         var note = ""
-        if !self.cfg.no_save && origin == engine_types.ORIG_LOOP && str.len(content) > tools.MAX_OUTPUT {
-            let sp = spill.spill(self.cfg.data_dir, sid, call_id, name, content)
+        if !self.cfg.no_save && origin == engine_types.ORIG_LOOP && str.len(full) > tools.MAX_OUTPUT {
+            let sp = spill.spill(self.cfg.data_dir, sid, call_id, name, full)
             if sp.ok {
                 content = sp.preview
                 note = sp.note
             } else {
-                content = util.truncate_middle(content, tools.MAX_OUTPUT)
+                content = util.truncate_middle(full, tools.MAX_OUTPUT)
             }
         } else {
-            content = util.truncate_middle(content, tools.MAX_OUTPUT)
+            content = util.truncate_middle(full, tools.MAX_OUTPUT)
         }
+        util.release(full)
 
         if taint && ran && origin == engine_types.ORIG_LOOP {
             let src = if has_meta { "agent:" + agent } else { name }
-            content = gate.taint_wrap(src, content)
+            let framed = gate.taint_wrap(src, content)
+            util.release(content)
+            content = framed
         }
         let for_caller = util.str_clone(content)
-        if str.len(note) > 0 { content = content + "\n" + note }
-        if str.len(footer) > 0 { content = content + "\n" + footer }
+        if str.len(note) + str.len(footer) > 0 {
+            let tail = (if str.len(note) > 0 { "\n" + note } else { "" }) + (if str.len(footer) > 0 { "\n" + footer } else { "" })
+            let joined = content + tail
+            util.release(content)
+            content = joined
+        }
 
         var u = engine_types.empty_update(engine_types.UPD_TOOL_RESULT)
         u.tool_id = call_id
@@ -3853,6 +3882,7 @@ impl Kernel {
             let ch_out = if has_meta { child } else { "" }
             let us_out = if has_meta { usage } else { "" }
             self.turn_slot_done_direct(owner_id, owner_sub, c_out, is_error, im_out, at_out, files, ch_out, us_out)
+            util.release(content)
             return
         }
 

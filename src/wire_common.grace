@@ -120,6 +120,13 @@ pub struct LlmRequest {
     pub input_estimate: i64,
 }
 
+/// Frees the large texts of a finished request; its model and ids may live on in the result.
+pub fn release_request(req: LlmRequest) {
+    util.release(req.messages_json)
+    util.release(req.system)
+    util.release(req.tools_json)
+}
+
 pub struct LlmResult {
     pub content_json: str, // JSON array of canonical content blocks
     pub stop_reason: str,
