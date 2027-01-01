@@ -1517,6 +1517,7 @@ fn dismiss_asks(mut k: kernel.Kernel, mut perms: Vec[PendingPerm]) {
 // ---- Daemon Entry Point --------------------------------------------------------
 
 /// Runs the local HTTP daemon until killed.
+@cold
 pub fn run(mut k: kernel.Kernel, opts: Options) -> i64 with fs.Read + fs.Write {
     sys.ignore_sigpipe()
     let bind_host = if str.len(opts.host) == 0 { "127.0.0.1" } else { opts.host }

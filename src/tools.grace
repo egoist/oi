@@ -45,6 +45,16 @@ pub fn no_change() -> FileChange {
     FileChange { valid: false, path: "", had_before: false, before: "", after: "" }
 }
 
+pub fn ok_out_owned(take content: str) -> ToolOutput {
+    ToolOutput {
+        content: content,
+        is_error: false,
+        images: Vec.new(),
+        attachments: Vec.new(),
+        change: no_change(),
+    }
+}
+
 pub fn ok_out(content: str) -> ToolOutput {
     ToolOutput {
         content: util.str_clone(content),
@@ -76,15 +86,29 @@ pub fn core_schemas_json(bash_timeout_ms: i64) -> str {
     "]"
 }
 
-fn pad6_i64(n: i64) -> str {
-    let s = str.from_i64(n)
-    let len = str.len(s)
-    if len >= 6 { return s }
-    var sb = StringBuilder.with_capacity(6)
-    var i: i64 = 0
-    while i < 6 - len { sb.push_byte(32); i += 1 }
-    sb.push_str(s)
-    sb.finish()
+fn push_pad6_i64(mut out: Bytes, n: i64) {
+    if n < 0 {
+        out.push_str(str.from_i64(n))
+        return
+    }
+    var digits: i64 = 1
+    var t = n
+    while t >= 10 { t = t / 10; digits += 1 }
+    var sp = 6 - digits
+    while sp > 0 { out.push(32); sp -= 1 }
+    if n < 10 {
+        out.push(48 + n)
+        return
+    }
+    var div: i64 = 1
+    var k = digits - 1
+    while k > 0 { div *= 10; k -= 1 }
+    var v = n
+    while div > 0 {
+        out.push(48 + (v / div))
+        v = v % div
+        div = div / 10
+    }
 }
 
 fn list_dir(p: str, abs: str) -> ToolOutput with fs.Read {
@@ -169,15 +193,179 @@ pub fn read_tool(e: ToolEnv, input_json: str) -> ToolOutput with fs.Read {
     if head.find_byte(0, 0) >= 0 {
         return err_out(p + " looks like a binary file (" + str.from_i64(fsize) + " bytes); not shown")
     }
-    let data = if head.len() < 8192 && head.len() == fsize { take head } else { fs.read_bytes(abs) }
 
     var offset = json_util.obj_i64_or(doc, 0, "offset", 1)
     if offset < 1 { offset = 1 }
     var limit = json_util.obj_i64_or(doc, 0, "limit", READ_DEFAULT_LIMIT)
     if limit <= 0 { limit = READ_DEFAULT_LIMIT }
 
-    let text = data.to_str()
-    let n = str.len(text)
+    if fsize == 0 { return ok_out("[empty file]\n") }
+
+    // Stream large files (> 16 KiB) through a single 16 KiB slab buffer so reading
+    // 200 lines of a large file never allocates a full-file buffer or 2 MiB medium chunk!
+    if fsize > 16352 {
+        let fd = fs.open_readonly(abs)
+        if fd >= 0 {
+            defer { fs.close_fd(fd) }
+            var out = Bytes.with_capacity(4096)
+            var chunk = Bytes.with_capacity(16352)
+            var carry = Bytes.new()
+            var carry_len: i64 = 0
+            var carry_has_cr = false
+            var line_no: i64 = 0
+            var shown: i64 = 0
+            var total: i64 = 0
+            var collecting = true
+            var file_off: i64 = 0
+            var last_byte: i64 = 10
+
+            while file_off < fsize {
+                let want = if fsize - file_off < 16352 { fsize - file_off } else { 16352 }
+                if !fs.read_at_into(fd, file_off, want, mut chunk) { break }
+                let clen = chunk.len()
+                if clen <= 0 { break }
+                file_off += clen
+                last_byte = chunk[clen - 1]
+                var pos: i64 = 0
+                if !collecting {
+                    total += str.slice_from_bytes(chunk).count_byte(10)
+                    continue
+                }
+                while pos < clen {
+                    let nl = chunk.find_byte(10, pos)
+                    if nl < 0 {
+                        // Partial line continues into next chunk
+                        if line_no + 1 >= offset && shown < limit {
+                            let avail = clen - pos
+                            let keep = if carry.len() < 2004 {
+                                let room = 2004 - carry.len()
+                                if avail < room { avail } else { room }
+                            } else { 0 }
+                            if keep > 0 { carry.push_bytes_slice(chunk, pos, keep) }
+                            carry_len += avail
+                            carry_has_cr = chunk[clen - 1] == 13
+                        } else {
+                            carry_len += clen - pos
+                        }
+                        break
+                    }
+                    total += 1
+                    line_no += 1
+                    if line_no >= offset {
+                        if shown >= limit {
+                            collecting = false
+                            carry.clear()
+                            carry_len = 0
+                            carry_has_cr = false
+                            if nl + 1 < clen {
+                                total += str.slice_from_bytes(chunk).slice(nl + 1, clen).count_byte(10)
+                            }
+                            break
+                        }
+                        if carry_len > 0 {
+                            let seg_len = nl - pos
+                            if carry.len() < 2004 && seg_len > 0 {
+                                let room = 2004 - carry.len()
+                                let keep = if seg_len < room { seg_len } else { room }
+                                carry.push_bytes_slice(chunk, pos, keep)
+                            }
+                            var raw_len = carry_len + seg_len
+                            if seg_len > 0 && chunk[nl - 1] == 13 { raw_len -= 1 }
+                            else if seg_len == 0 && carry_has_cr { raw_len -= 1 }
+                            let cut = raw_len > 2000
+                            var clen_use = if cut { 2000 } else { raw_len }
+                            if clen_use > carry.len() { clen_use = carry.len() }
+                            if cut {
+                                while clen_use > 0 && util.is_continuation(carry[clen_use]) { clen_use -= 1 }
+                            }
+                            if shown > 0 && out.len() + clen_use + 32 > READ_BUDGET {
+                                collecting = false
+                                carry.clear()
+                                carry_len = 0
+                                carry_has_cr = false
+                                if nl + 1 < clen {
+                                    total += str.slice_from_bytes(chunk).slice(nl + 1, clen).count_byte(10)
+                                }
+                                break
+                            }
+                            push_pad6_i64(mut out, line_no)
+                            out.push(9)
+                            if clen_use > 0 { out.push_bytes_slice(carry, 0, clen_use) }
+                            if cut { out.push_str("… [line truncated]") }
+                            out.push(10)
+                            shown += 1
+                            carry.clear()
+                            carry_len = 0
+                            carry_has_cr = false
+                        } else {
+                            var lend = nl
+                            if lend > pos && chunk[lend - 1] == 13 { lend -= 1 }
+                            let raw_len = lend - pos
+                            let cut = raw_len > 2000
+                            var clen_use = raw_len
+                            if cut {
+                                clen_use = 2000
+                                while clen_use > 0 && util.is_continuation(chunk[pos + clen_use]) { clen_use -= 1 }
+                            }
+                            if shown > 0 && out.len() + clen_use + 32 > READ_BUDGET {
+                                collecting = false
+                                if nl + 1 < clen {
+                                    total += str.slice_from_bytes(chunk).slice(nl + 1, clen).count_byte(10)
+                                }
+                                break
+                            }
+                            push_pad6_i64(mut out, line_no)
+                            out.push(9)
+                            if clen_use > 0 { out.push_bytes_slice(chunk, pos, clen_use) }
+                            if cut { out.push_str("… [line truncated]") }
+                            out.push(10)
+                            shown += 1
+                        }
+                    } else if carry_len > 0 {
+                        carry.clear()
+                        carry_len = 0
+                        carry_has_cr = false
+                    }
+                    pos = nl + 1
+                }
+            }
+            // Handle final line if file does not end with '\n'
+            if last_byte != 10 {
+                total += 1
+                if collecting {
+                    line_no += 1
+                    if line_no >= offset && shown < limit {
+                        var raw_len = carry_len
+                        if carry_has_cr && raw_len > 0 { raw_len -= 1 }
+                        let cut = raw_len > 2000
+                        var clen_use = if cut { 2000 } else { raw_len }
+                        if clen_use > carry.len() { clen_use = carry.len() }
+                        if cut {
+                            while clen_use > 0 && util.is_continuation(carry[clen_use]) { clen_use -= 1 }
+                        }
+                        if !(shown > 0 && out.len() + clen_use + 32 > READ_BUDGET) {
+                            push_pad6_i64(mut out, line_no)
+                            out.push(9)
+                            if clen_use > 0 { out.push_bytes_slice(carry, 0, clen_use) }
+                            if cut { out.push_str("… [line truncated]") }
+                            out.push(10)
+                            shown += 1
+                        }
+                    }
+                }
+            }
+            if total > offset - 1 + shown {
+                let last_shown = if offset + shown > 0 { offset + shown - 1 } else { 0 }
+                out.push_str("[showing lines " + str.from_i64(offset) + "-" + str.from_i64(last_shown) +
+                             " of " + str.from_i64(total) + "; continue with offset=" + str.from_i64(offset + shown) + "]\n")
+            }
+            let s = out.to_str()
+            return ok_out_owned(take s)
+        }
+    }
+
+    let data = if head.len() < 8192 && head.len() == fsize { take head } else { fs.read_bytes(abs) }
+    let n = data.len()
     if n == 0 { return ok_out("[empty file]\n") }
 
     var out = Bytes.with_capacity(4096)
@@ -198,17 +386,20 @@ pub fn read_tool(e: ToolEnv, input_json: str) -> ToolOutput with fs.Read {
                     collecting = false
                 } else {
                     var lend = end
-                    if lend > pos && str.byte_at(text, lend - 1) == 13 { lend -= 1 }
+                    if lend > pos && data[lend - 1] == 13 { lend -= 1 }
                     let raw_len = lend - pos
                     let cut = raw_len > 2000
-                    let raw_line = str.slice(text, pos, lend)
-                    let shown_line = if cut { util.cut_utf8(raw_line, 2000) } else { raw_line }
-                    if shown > 0 && out.len() + str.len(shown_line) + 32 > READ_BUDGET {
+                    var clen = raw_len
+                    if cut {
+                        clen = 2000
+                        while clen > 0 && util.is_continuation(data[pos + clen]) { clen -= 1 }
+                    }
+                    if shown > 0 && out.len() + clen + 32 > READ_BUDGET {
                         collecting = false
                     } else {
-                        out.push_str(pad6_i64(line_no))
+                        push_pad6_i64(mut out, line_no)
                         out.push(9) // \t
-                        out.push_str(shown_line)
+                        if clen > 0 { out.push_bytes_slice(data, pos, clen) }
                         if cut { out.push_str("… [line truncated]") }
                         out.push(10)
                         shown += 1
@@ -225,7 +416,8 @@ pub fn read_tool(e: ToolEnv, input_json: str) -> ToolOutput with fs.Read {
         out.push_str("[showing lines " + str.from_i64(offset) + "-" + str.from_i64(last_shown) +
                      " of " + str.from_i64(total) + "; continue with offset=" + str.from_i64(offset + shown) + "]\n")
     }
-    ok_out(out.to_str())
+    let s = out.to_str()
+    ok_out_owned(take s)
 }
 
 fn count_char(s: str, ch: i64) -> i64 {

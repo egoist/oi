@@ -84,6 +84,7 @@ fn clone_strvec(v: StrVec) -> StrVec {
 
 /// Entry point of the `oi __sandbox` helper.
 /// Returns an exit code only on failure; on success the process image is replaced.
+@cold
 pub fn main_helper(args: StrVec) -> i64 with fs.Read {
     var roots = StrVec.new()
     var allow_net = false

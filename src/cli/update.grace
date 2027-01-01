@@ -165,6 +165,7 @@ pub fn cleanup() with fs.Read + fs.Write {
     if str.len(exe) > 0 { let _ = fs.remove(exe + ".old") }
 }
 
+@cold
 pub fn command(env: Dict, rest: StrVec) -> i64 with fs.Read + fs.Write {
     let check_only = rest.len() > 0 && str.eq(rest.get(0), "--check")
     let lat = latest_version(env)
@@ -216,6 +217,7 @@ pub fn in_background(env: Dict, cfg: config.Config) with fs.Read + fs.Write {
     if !ch.is_valid() { let _ = fs.remove(stamp) }
 }
 
+@cold
 pub fn main_helper(env: Dict, args: StrVec) -> i64 with fs.Read + fs.Write {
     if args.len() != 1 { return 2 }
     let _ = sys.setsid()

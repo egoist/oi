@@ -64,6 +64,7 @@ fn print_status(k: kernel.Kernel) with fs.Read {
     }
 }
 
+@cold
 pub fn login(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     var kind: i64 = subscription.KIND_NONE
     var device = false
@@ -130,6 +131,7 @@ pub fn login(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write 
     0
 }
 
+@cold
 pub fn logout(k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     if rest.len() != 1 || is_help(rest.get(0)) {
         eprint(USAGE_TEXT)
@@ -148,6 +150,7 @@ pub fn logout(k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     0
 }
 
+@cold
 pub fn usage(k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.Write {
     var raw = false
     var kind: i64 = subscription.KIND_NONE

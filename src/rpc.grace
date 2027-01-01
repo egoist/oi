@@ -1591,6 +1591,7 @@ fn handle_prompt(mut k: kernel.Kernel, mut r: RpcState, id_json: str, doc: JsonD
 // ---- Main Entry Point ----------------------------------------------------------
 
 /// Serves ACP on stdin/stdout until stdin closes.
+@cold
 pub fn serve(mut k: kernel.Kernel) -> i64 with fs.Read + fs.Write {
     let perr = k.start_plane()
     if str.len(perr) > 0 {

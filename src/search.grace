@@ -4,6 +4,8 @@
 //! `std.regex_pure.PureRegex` with SIMD literal-prefix whole-file rejection, `.gitignore`
 //! pruning, and strict credential-store / permission-rule enforcement.
 
+use __mem
+use __atomic
 use std.str
 use std.fs
 use std.sys
@@ -28,6 +30,29 @@ pub const GLOB_SCHEMA: str = "{\"name\":\"glob\",\"description\":\"Find files by
 const DEFAULT_LIMIT: i64 = 200
 const MAX_LINE_BYTES: i64 = 500
 const MAX_FILE_BYTES: i64 = 67108864 // 64 MiB
+const MAX_SEARCH_WORKERS: i64 = 3
+static mut g_search_workers: i64 = 0
+
+fn acquire_search_workers(want: i64) -> i64 {
+    var got: i64 = 0
+    while got < want {
+        let cur = __atomic.load(__mem.addr_of(g_search_workers))
+        if cur >= MAX_SEARCH_WORKERS { break }
+        if __atomic.cas(__mem.addr_of(g_search_workers), cur, cur + 1) != 0 {
+            got += 1
+        }
+    }
+    got
+}
+
+fn release_search_workers(n: i64) {
+    if n <= 0 { return }
+    while true {
+        let cur = __atomic.load(__mem.addr_of(g_search_workers))
+        let next = if cur >= n { cur - n } else { 0 }
+        if __atomic.cas(__mem.addr_of(g_search_workers), cur, next) != 0 { break }
+    }
+}
 
 pub struct SearchEnv {
     pub env: Dict,
@@ -183,6 +208,96 @@ fn glob_stat_worker(inp: Shared[GlobStatRange], lo: i64, hi: i64, out: Shared[Mu
     0
 }
 
+fn glob_collect_matches(
+    e: SearchEnv,
+    start: str,
+    sub: str,
+    mopts: glob.MatchOptions,
+    fast_suf: str,
+    use_fast_suf: bool,
+    mut matched_paths: StrVec,
+    mut matched_mtimes: Vec[i64],
+) -> i64 with fs.Read {
+    let walked = if use_fast_suf { glob.walk_files_unsorted_suffix(start, fast_suf) } else { glob.walk_files_unsorted(start) }
+    let sm = gate.new_sensitive_matcher(e.env)
+    let home = util.str_clone(sm.home)
+    let start_is_cwd = str.eq(start, e.cwd)
+    // The pattern's leading directories can go through a symlink
+    let real_start = util.canonical_path(e.env, "/", start)
+    let via_link = !str.eq(real_start, start)
+    let n = walked.rels.len()
+    var matched_abss = if n >= 1024 { StrVec.with_capacity(n) } else { StrVec.new() }
+    var skipped: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        if (i & 511) == 0 && e.cancel.requested() {
+            return -1
+        }
+        let rel = walked.rels.get(i)
+        if !use_fast_suf && !glob.match_opts(sub, rel, mopts) { i += 1; continue }
+        let abs = walked.abss.get(i)
+        let allowed = if via_link {
+            let real = util.path_join(real_start, rel)
+            file_allowed_fast(e, sm, home, abs, real, walked.kinds[i])
+        } else {
+            file_allowed_fast(e, sm, home, abs, abs, walked.kinds[i])
+        }
+        if !allowed { skipped += 1; i += 1; continue }
+        if start_is_cwd {
+            matched_paths.push(rel)
+        } else {
+            matched_paths.push(shown_path(e, abs))
+        }
+        if n >= 1024 {
+            matched_abss.push(abs)
+        } else {
+            matched_mtimes.push(fs.mtime_ns(abs))
+        }
+        i += 1
+    }
+    let mlen = matched_paths.len()
+    if n >= 1024 && mlen > 0 {
+        var mi: i64 = 0
+        while mi < mlen { matched_mtimes.push(0); mi += 1 }
+        let g_workers = if mlen >= 1024 { acquire_search_workers(3) } else { 0 }
+        if g_workers > 0 {
+            let n_parts = g_workers + 1
+            let shared = Shared.new(GlobStatRange { abss: take matched_abss })
+            let sout = Shared.new(Mutex.new(GlobStatOut { mtimes: Vec[i64].zeroed(mlen) }))
+            let p0 = mlen / n_parts
+            var handles = Vec.new()
+            var wi: i64 = 1
+            while wi < n_parts {
+                let st_i = (mlen * wi) / n_parts
+                let en_i = if wi + 1 == n_parts { mlen } else { (mlen * (wi + 1)) / n_parts }
+                let sc = shared.clone()
+                let oc = sout.clone()
+                handles.push(thread.spawn(move || glob_stat_worker(sc, st_i, en_i, oc)))
+                wi += 1
+            }
+            let _ = glob_stat_worker(shared.clone(), 0, p0, sout.clone())
+            var hi: i64 = 0
+            while hi < handles.len() {
+                var h = handles[hi]
+                let _ = h.join()
+                hi += 1
+            }
+            release_search_workers(g_workers)
+            var g = sout.get().lock()
+            var k: i64 = 0
+            while k < mlen { matched_mtimes[k] = g.get().mtimes[k]; k += 1 }
+            g.unlock()
+        } else {
+            var k: i64 = 0
+            while k < mlen {
+                matched_mtimes[k] = fs.mtime_ns(matched_abss.get(k))
+                k += 1
+            }
+        }
+    }
+    skipped
+}
+
 pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read {
     let doc = json.parse(input_json)
     if !doc.is_valid() { return tools.err_out("invalid json") }
@@ -215,60 +330,17 @@ pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
     let mopts = glob.MatchOptions { case_insensitive: is_ci_fs(), braces: true }
     let fast_suf = if !mopts.case_insensitive { glob.fast_any_suffix(sub) } else { "" }
     let use_fast_suf = str.len(fast_suf) > 0
-    let walked = if use_fast_suf { glob.walk_files_unsorted_suffix(start, fast_suf) } else { glob.walk_files_unsorted(start) }
-    let sm = gate.new_sensitive_matcher(e.env)
-    let home = sm.home
-    let start_is_cwd = str.eq(start, e.cwd)
-    // The pattern's leading directories can go through a symlink
-    let real_start = util.canonical_path(e.env, "/", start)
-    let via_link = !str.eq(real_start, start)
-    var matched_paths = StrVec.with_capacity(walked.rels.len())
-    var matched_abss = StrVec.with_capacity(walked.rels.len())
-    var skipped: i64 = 0
-    var i: i64 = 0
-    while i < walked.rels.len() {
-        if (i & 511) == 0 && e.cancel.requested() { return tools.err_out("[cancelled]") }
-        let rel = walked.rels.get(i)
-        if !use_fast_suf && !glob.match_opts(sub, rel, mopts) { i += 1; continue }
-        let abs = walked.abss.get(i)
-        let real = if via_link { util.path_join(real_start, rel) } else { abs }
-        if !file_allowed_fast(e, sm, home, abs, real, walked.kinds[i]) { skipped += 1; i += 1; continue }
-        matched_paths.push(if start_is_cwd { rel } else { shown_path(e, abs) })
-        matched_abss.push(abs)
-        i += 1
+    var matched_paths = StrVec.with_capacity(64)
+    var matched_mtimes = Vec[i64].with_capacity(64)
+    let skipped = glob_collect_matches(e, start, sub, mopts, fast_suf, use_fast_suf, mut matched_paths, mut matched_mtimes)
+    sys.release_memory()
+    if skipped < 0 {
+        return tools.err_out("[cancelled]")
     }
     let note = policy_note(skipped)
     let mlen = matched_paths.len()
     if mlen == 0 {
         return tools.ok_out(if str.len(note) > 0 { "No files found\n" + note } else { "No files found" })
-    }
-    var matched_mtimes = Vec[i64].zeroed(mlen)
-    if mlen >= 64 {
-        let shared = Shared.new(GlobStatRange { abss: take matched_abss })
-        let sout = Shared.new(Mutex.new(GlobStatOut { mtimes: Vec[i64].zeroed(mlen) }))
-        let q1 = mlen / 4
-        let q2 = mlen / 2
-        let q3 = (mlen * 3) / 4
-        let s1 = shared.clone(); let o1 = sout.clone()
-        let s2 = shared.clone(); let o2 = sout.clone()
-        let s3 = shared.clone(); let o3 = sout.clone()
-        var h1 = thread.spawn(move || glob_stat_worker(s1, q1, q2, o1))
-        var h2 = thread.spawn(move || glob_stat_worker(s2, q2, q3, o2))
-        var h3 = thread.spawn(move || glob_stat_worker(s3, q3, mlen, o3))
-        let _ = glob_stat_worker(shared.clone(), 0, q1, sout.clone())
-        let _ = h1.join()
-        let _ = h2.join()
-        let _ = h3.join()
-        var g = sout.get().lock()
-        var k: i64 = 0
-        while k < mlen { matched_mtimes[k] = g.get().mtimes[k]; k += 1 }
-        g.unlock()
-    } else {
-        var k: i64 = 0
-        while k < mlen {
-            matched_mtimes[k] = fs.mtime_ns(matched_abss.get(k))
-            k += 1
-        }
     }
     sort_files_newest(mut matched_paths, mut matched_mtimes)
     var sb = StringBuilder.with_capacity(matched_paths.len() * 32)
@@ -283,7 +355,9 @@ pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         j += 1
     }
     if str.len(note) > 0 { sb.push_str(note) }
-    tools.ok_out(sb.finish())
+    let s = sb.finish()
+    sys.release_memory()
+    tools.ok_out_owned(take s)
 }
 
 // ---- grep -------------------------------------------------------------------------
@@ -391,20 +465,45 @@ fn extract_literal_prefix(pat: str, ci: bool) -> str {
 }
 
 fn count_newlines(data: Bytes, from: i64, to: i64) -> i64 {
-    var cnt: i64 = 0
-    var p = from
-    while p < to {
-        let nl = data.find_byte(10, p)
-        if nl < 0 || nl >= to { break }
-        cnt += 1
-        p = nl + 1
-    }
-    cnt
+    if to <= from { return 0 }
+    str.slice_from_bytes(data).slice(from, to).count_byte(10)
 }
 
 const HEAD_READ_BYTES: i64 = 65536
 const CONTENT_BATCH_SIZE: i64 = 48
 const CONTENT_SEQ_WARMUP: i64 = 16
+
+/// Reads a non-binary text file (<= `MAX_FILE_BYTES`) into a caller-owned reusable `Bytes`
+/// buffer with zero heap allocation on reuse and zero double-read for files <= 64 KiB.
+fn read_text_file_into(abs: str, mut buf: Bytes) -> bool with fs.Read {
+    let fd = fs.open_readonly(abs)
+    if fd < 0 { return false }
+    let sz = fs.fd_size(fd)
+    if sz <= 0 || sz > MAX_FILE_BYTES {
+        fs.close_fd(fd)
+        return false
+    }
+    if sz <= HEAD_READ_BYTES {
+        let ok = fs.read_at_into(fd, 0, sz, mut buf)
+        fs.close_fd(fd)
+        if !ok || buf.len() == 0 { return false }
+        let probe_end = if buf.len() < 8192 { buf.len() } else { 8192 }
+        let nul = buf.find_byte(0, 0)
+        return !(nul >= 0 && nul < probe_end)
+    }
+    // Large file (> 64 KiB): probe first 8 KiB for NUL bytes before reading full file
+    if !fs.read_at_into(fd, 0, 8192, mut buf) {
+        fs.close_fd(fd)
+        return false
+    }
+    if buf.find_byte(0, 0) >= 0 {
+        fs.close_fd(fd)
+        return false
+    }
+    let ok = fs.read_at_into(fd, 0, sz, mut buf)
+    fs.close_fd(fd)
+    ok && buf.len() > 0
+}
 
 struct ParallelHit {
     pub files: StrVec,
@@ -442,29 +541,17 @@ fn grep_content_batch_worker(
     let needle = if use_exact { exact_lit } else { lit_prefix }
     let re_line = if use_exact { regex_pure.compile("a") } else { regex_pure.compile(line_pfx + pattern) }
     var local = Vec[ContentFileOut].new()
+    var data = Bytes.with_capacity(HEAD_READ_BYTES)
     let total = inp.get().abss.len()
     while true {
         let i = next_idx.get().fetch_add(1)
         if i >= total { break }
         if (i & 31) == 0 && cancel.requested() { break }
         let abs = inp.get().abss.get(i)
-        let head = fs.read_head(abs, HEAD_READ_BYTES)
-        let hlen = head.len()
-        if hlen == 0 { continue }
-        let probe_end = if hlen < 8192 { hlen } else { 8192 }
-        let nul = head.find_byte(0, 0)
-        if nul >= 0 && nul < probe_end { continue }
-        let data = if hlen < HEAD_READ_BYTES {
-            take head
-        } else {
-            let sz = fs.file_size(abs)
-            if sz > MAX_FILE_BYTES { continue }
-            fs.read_bytes(abs)
-        }
+        if !read_text_file_into(abs, mut data) { continue }
         let dlen = data.len()
-        if dlen == 0 || dlen > MAX_FILE_BYTES { continue }
-        let text = data.to_str()
-        var hit = str.find(text, needle)
+        let view = str.slice_from_bytes(data)
+        var hit = view.find(needle)
         if hit < 0 { continue }
         let shown = inp.get().showns.get(i)
         if mode == MODE_COUNT {
@@ -479,10 +566,12 @@ fn grep_content_batch_worker(
                     while ls > 0 && data[ls - 1] != 10 { ls -= 1 }
                     var le = if nl >= 0 { nl } else { dlen }
                     if le > ls && data[le - 1] == 13 { le -= 1 }
-                    if re_line.is_match(str.slice(text, ls, le)) { n += 1 }
+                    let line_s = data.slice_str(ls, le - ls)
+                    if re_line.is_match(line_s) { n += 1 }
                 }
                 if nl < 0 { break }
-                pos = str.find_from(text, needle, nl + 1)
+                let nxt = view.slice(nl + 1, dlen).find(needle)
+                pos = if nxt >= 0 { nl + 1 + nxt } else { -1 }
             }
             if n > 0 {
                 var lines = StrVec.new()
@@ -503,7 +592,7 @@ fn grep_content_batch_worker(
             let nl = data.find_byte(10, hit)
             var le = if nl >= 0 { nl } else { dlen }
             if le > ls && data[le - 1] == 13 { le -= 1 }
-            let line_s = str.slice(text, ls, le)
+            let line_s = data.slice_str(ls, le - ls)
             if use_exact || re_line.is_match(line_s) {
                 if prev_match_line > 0 && line_no > prev_match_line + 1 {
                     lines.push("--")
@@ -516,7 +605,8 @@ fn grep_content_batch_worker(
             if nl < 0 { break }
             prev_scan = nl + 1
             line_no += 1
-            hit = str.find_from(text, needle, prev_scan)
+            let nxt = view.slice(prev_scan, dlen).find(needle)
+            hit = if nxt >= 0 { prev_scan + nxt } else { -1 }
         }
         if n > 0 {
             local.push(ContentFileOut { idx: i, matches: n, lines: take lines })
@@ -526,7 +616,7 @@ fn grep_content_batch_worker(
         var g = out.get().lock()
         var j: i64 = 0
         while j < local.len() {
-            let item = local[j]
+            var item = local[j]
             var cp = StrVec.with_capacity(item.lines.len())
             var k: i64 = 0
             while k < item.lines.len() { cp.push(item.lines.get(k)); k += 1 }
@@ -557,7 +647,8 @@ fn flush_content_batch(
     }
     let use_fast_par = blen >= 16 && !st.multiline && (str.len(st.exact_lit) > 0 || str.len(st.lit_prefix) > 0) &&
                        ((st.mode == MODE_CONTENT && st.before == 0 && st.after == 0) || st.mode == MODE_COUNT)
-    if !use_fast_par {
+    let c_workers = if use_fast_par { acquire_search_workers(3) } else { 0 }
+    if !use_fast_par || c_workers == 0 {
         var j: i64 = 0
         while j < blen && !st.truncated {
             st.search_file(re_whole, re_line, has_dollar, batch_abss.get(j), batch_showns.get(j))
@@ -574,19 +665,22 @@ fn flush_content_batch(
     let next_idx = Shared.new(AtomicI64.new(0))
     let bout = Shared.new(Mutex.new(ContentBatchHit { items: Vec.new() }))
     let mode = st.mode
-    let i1 = shared_in.clone(); let n1 = next_idx.clone(); let o1 = bout.clone(); let c1 = e.cancel.clone_token()
-    let p1 = util.str_clone(pattern); let lp1 = util.str_clone(line_pfx); let el1 = util.str_clone(st.exact_lit); let lpx1 = util.str_clone(st.lit_prefix)
-    let i2 = shared_in.clone(); let n2 = next_idx.clone(); let o2 = bout.clone(); let c2 = e.cancel.clone_token()
-    let p2 = util.str_clone(pattern); let lp2 = util.str_clone(line_pfx); let el2 = util.str_clone(st.exact_lit); let lpx2 = util.str_clone(st.lit_prefix)
-    let i3 = shared_in.clone(); let n3 = next_idx.clone(); let o3 = bout.clone(); let c3 = e.cancel.clone_token()
-    let p3 = util.str_clone(pattern); let lp3 = util.str_clone(line_pfx); let el3 = util.str_clone(st.exact_lit); let lpx3 = util.str_clone(st.lit_prefix)
-    var h1 = thread.spawn(move || grep_content_batch_worker(i1, n1, mode, p1, lp1, el1, lpx1, max_per_file, c1, o1))
-    var h2 = thread.spawn(move || grep_content_batch_worker(i2, n2, mode, p2, lp2, el2, lpx2, max_per_file, c2, o2))
-    var h3 = thread.spawn(move || grep_content_batch_worker(i3, n3, mode, p3, lp3, el3, lpx3, max_per_file, c3, o3))
+    var handles = Vec.new()
+    var wi: i64 = 0
+    while wi < c_workers {
+        let ic = shared_in.clone(); let nc = next_idx.clone(); let oc = bout.clone(); let cc = e.cancel.clone_token()
+        let pc = util.str_clone(pattern); let lpc = util.str_clone(line_pfx); let elc = util.str_clone(st.exact_lit); let lpxc = util.str_clone(st.lit_prefix)
+        handles.push(thread.spawn(move || grep_content_batch_worker(ic, nc, mode, pc, lpc, elc, lpxc, max_per_file, cc, oc)))
+        wi += 1
+    }
     let _ = grep_content_batch_worker(shared_in.clone(), next_idx.clone(), mode, pattern, line_pfx, st.exact_lit, st.lit_prefix, max_per_file, e.cancel.clone_token(), bout.clone())
-    let _ = h1.join()
-    let _ = h2.join()
-    let _ = h3.join()
+    var hwi: i64 = 0
+    while hwi < handles.len() {
+        var h = handles[hwi]
+        let _ = h.join()
+        hwi += 1
+    }
+    release_search_workers(c_workers)
     if e.cancel.requested() { return }
 
     // Sort hit indices in ascending file order (preserves exact alphabetical output)
@@ -631,6 +725,7 @@ fn flush_content_batch(
         }
         hi += 1
     }
+    g.get_mut().items.clear()
     g.unlock()
 }
 
@@ -654,36 +749,48 @@ fn grep_files_parallel_worker(
 
     var local_files = StrVec.new()
     var local_mtimes = Vec[i64].new()
+    var data = Bytes.with_capacity(HEAD_READ_BYTES)
     let total = inp.get().abss.len()
     while true {
         let i = next_idx.get().fetch_add(1)
         if i >= total { break }
         if (i & 63) == 0 && cancel.requested() { break }
         let abs = inp.get().abss.get(i)
-        let head = fs.read_head(abs, HEAD_READ_BYTES)
-        let hlen = head.len()
-        if hlen == 0 { continue }
-        let probe_end = if hlen < 8192 { hlen } else { 8192 }
-        let nul = head.find_byte(0, 0)
-        if nul >= 0 && nul < probe_end { continue }
-        let data = if hlen < HEAD_READ_BYTES {
-            take head
-        } else {
-            let sz = fs.file_size(abs)
-            if sz > MAX_FILE_BYTES { continue }
-            fs.read_bytes(abs)
-        }
+        if !read_text_file_into(abs, mut data) { continue }
         let dlen = data.len()
-        if dlen == 0 || dlen > MAX_FILE_BYTES { continue }
-        let text = data.to_str()
+        let view = str.slice_from_bytes(data)
         if use_exact {
-            if str.find(text, exact_lit) >= 0 {
+            if view.find(exact_lit) >= 0 {
                 local_files.push(inp.get().showns.get(i))
                 local_mtimes.push(fs.mtime_ns(abs))
             }
             continue
         }
-        if has_pfx && str.find(text, lit_prefix) < 0 { continue }
+        if has_pfx {
+            var pos = view.find(lit_prefix)
+            if pos < 0 { continue }
+            if !multiline {
+                var matched = false
+                while pos >= 0 && pos < dlen {
+                    var ls = pos
+                    while ls > 0 && data[ls - 1] != 10 { ls -= 1 }
+                    let nl = data.find_byte(10, pos)
+                    var le = if nl >= 0 { nl } else { dlen }
+                    if le > ls && data[le - 1] == 13 { le -= 1 }
+                    let line_s = data.slice_str(ls, le - ls)
+                    if re_line.is_match(line_s) { matched = true; break }
+                    if nl < 0 { break }
+                    let nxt = view.slice(nl + 1, dlen).find(lit_prefix)
+                    pos = if nxt >= 0 { nl + 1 + nxt } else { -1 }
+                }
+                if matched {
+                    local_files.push(inp.get().showns.get(i))
+                    local_mtimes.push(fs.mtime_ns(abs))
+                }
+                continue
+            }
+        }
+        let text = data.to_str()
         let has_cr = has_dollar && data.find_byte(13, 0) >= 0
         if !has_cr && !re_whole.is_match(text) { continue }
         if multiline || line_any_match(re_line, data, text) {
@@ -721,6 +828,7 @@ struct GrepState {
     out: Bytes,
     files: StrVec,
     file_mtimes: Vec[i64],
+    scratch: Bytes,
 }
 
 impl GrepState {
@@ -737,31 +845,17 @@ impl GrepState {
     }
 
     fn search_file(mut self, re_whole: PureRegex, re_line: PureRegex, has_dollar: bool, abs: str, shown: str) with fs.Read {
-        let head = fs.read_head(abs, HEAD_READ_BYTES)
-        let hlen = head.len()
-        if hlen == 0 { return }
-        let probe_end = if hlen < 8192 { hlen } else { 8192 }
-        let nul = head.find_byte(0, 0)
-        if nul >= 0 && nul < probe_end { return }
-        let data = if hlen < HEAD_READ_BYTES {
-            take head
-        } else {
-            let sz = fs.file_size(abs)
-            if sz > MAX_FILE_BYTES { return }
-            fs.read_bytes(abs)
-        }
+        if !read_text_file_into(abs, mut self.scratch) { return }
+        let data = self.scratch
         let dlen = data.len()
-        if dlen == 0 || dlen > MAX_FILE_BYTES { return }
-
-        let text = data.to_str()
+        let view = str.slice_from_bytes(data)
         let use_exact = str.len(self.exact_lit) > 0
         let has_pfx = str.len(self.lit_prefix) > 0
 
-        // Ultra-fast zero-context streaming content path (jumps match-to-match via SIMD str.find_from,
-        // completely skipping whole-file regex VM scan!)
+        // Ultra-fast zero-copy zero-context streaming content path (SIMD view.find, zero whole-file copy!)
         if self.mode == MODE_CONTENT && !self.multiline && self.before == 0 && self.after == 0 && (use_exact || has_pfx) {
             let needle = if use_exact { self.exact_lit } else { self.lit_prefix }
-            var hit = str.find(text, needle)
+            var hit = view.find(needle)
             if hit < 0 { return }
             var line_no: i64 = 1
             var prev_scan: i64 = 0
@@ -774,7 +868,7 @@ impl GrepState {
                 let nl = data.find_byte(10, hit)
                 var le = if nl >= 0 { nl } else { dlen }
                 if le > ls && data[le - 1] == 13 { le -= 1 }
-                let line_s = str.slice(text, ls, le)
+                let line_s = data.slice_str(ls, le - ls)
                 if use_exact || re_line.is_match(line_s) {
                     if prev_match_line > 0 && line_no > prev_match_line + 1 {
                         self.emit_line("--")
@@ -788,13 +882,14 @@ impl GrepState {
                 if nl < 0 { break }
                 prev_scan = nl + 1
                 line_no += 1
-                hit = str.find_from(text, needle, prev_scan)
+                let nxt = view.slice(prev_scan, dlen).find(needle)
+                hit = if nxt >= 0 { prev_scan + nxt } else { -1 }
             }
             return
         }
 
         if use_exact {
-            let first_hit = str.find(text, self.exact_lit)
+            let first_hit = view.find(self.exact_lit)
             if first_hit < 0 { return }
             if self.mode == MODE_FILES {
                 self.matched_files += 1
@@ -802,8 +897,72 @@ impl GrepState {
                 self.file_mtimes.push(fs.mtime_ns(abs))
                 return
             }
-        } else {
-            if has_pfx && str.find(text, self.lit_prefix) < 0 { return }
+            if self.mode == MODE_COUNT {
+                var n: i64 = 0
+                var pos: i64 = first_hit
+                while pos >= 0 && pos < dlen {
+                    n += 1
+                    let nl = data.find_byte(10, pos)
+                    if nl < 0 { break }
+                    let nxt = view.slice(nl + 1, dlen).find(self.exact_lit)
+                    pos = if nxt >= 0 { nl + 1 + nxt } else { -1 }
+                }
+                if n > 0 {
+                    self.matched_files += 1
+                    self.total_matches += n
+                    self.emit_line(shown + ":" + str.from_i64(n))
+                }
+                return
+            }
+        } else if has_pfx {
+            var pos = view.find(self.lit_prefix)
+            if pos < 0 { return }
+            if self.mode == MODE_FILES && !self.multiline {
+                var matched = false
+                while pos >= 0 && pos < dlen {
+                    var ls = pos
+                    while ls > 0 && data[ls - 1] != 10 { ls -= 1 }
+                    let nl = data.find_byte(10, pos)
+                    var le = if nl >= 0 { nl } else { dlen }
+                    if le > ls && data[le - 1] == 13 { le -= 1 }
+                    let line_s = data.slice_str(ls, le - ls)
+                    if re_line.is_match(line_s) { matched = true; break }
+                    if nl < 0 { break }
+                    let nxt = view.slice(nl + 1, dlen).find(self.lit_prefix)
+                    pos = if nxt >= 0 { nl + 1 + nxt } else { -1 }
+                }
+                if matched {
+                    self.matched_files += 1
+                    self.files.push(shown)
+                    self.file_mtimes.push(fs.mtime_ns(abs))
+                }
+                return
+            }
+            if self.mode == MODE_COUNT && !self.multiline {
+                var n: i64 = 0
+                while pos >= 0 && pos < dlen {
+                    var ls = pos
+                    while ls > 0 && data[ls - 1] != 10 { ls -= 1 }
+                    let nl = data.find_byte(10, pos)
+                    var le = if nl >= 0 { nl } else { dlen }
+                    if le > ls && data[le - 1] == 13 { le -= 1 }
+                    let line_s = data.slice_str(ls, le - ls)
+                    if re_line.is_match(line_s) { n += 1 }
+                    if nl < 0 { break }
+                    let nxt = view.slice(nl + 1, dlen).find(self.lit_prefix)
+                    pos = if nxt >= 0 { nl + 1 + nxt } else { -1 }
+                }
+                if n > 0 {
+                    self.matched_files += 1
+                    self.total_matches += n
+                    self.emit_line(shown + ":" + str.from_i64(n))
+                }
+                return
+            }
+        }
+
+        let text = data.to_str()
+        if !use_exact {
             // Fast whole-file SIMD prefilter: skips 99% of non-matching files without line splitting!
             let has_cr = has_dollar && data.find_byte(13, 0) >= 0
             if !has_cr && !re_whole.is_match(text) { return }
@@ -999,6 +1158,11 @@ fn stream_grep_dir(
     while i < n { idx_order.push(i); i += 1 }
     glob.sort_name_indices(names, mut idx_order, 0, n - 1)
 
+    let abs_pfx = if str.len(abs_dir) == 0 { str.slice("", 0, 0) } else { abs_dir + "/" }
+    let rel_pfx = if str.len(rel_dir) == 0 { str.slice("", 0, 0) } else { rel_dir + "/" }
+    let same_rel = str.eq(rel_dir, repo_rel_dir)
+    let repo_pfx = if same_rel || str.len(repo_rel_dir) == 0 { str.slice("", 0, 0) } else { repo_rel_dir + "/" }
+
     i = 0
     while i < n {
         if st.truncated { break }
@@ -1006,39 +1170,91 @@ fn stream_grep_dir(
         let name = names.get(ei)
         if str.eq(name, ".git") { i += 1; continue }
         var dt = entries.kind(ei)
-        let child_abs = if str.len(abs_dir) == 0 { name } else { abs_dir + "/" + name }
+        let child_abs = abs_pfx + name
         if dt == fs.ENTRY_OTHER {
             if fs.is_symlink(child_abs) { dt = fs.ENTRY_LINK }
             else if fs.is_dir(child_abs) { dt = fs.ENTRY_DIR }
             else { dt = fs.ENTRY_FILE }
         }
         let is_dir = dt == fs.ENTRY_DIR
-        let child_rel = if str.len(rel_dir) == 0 { name } else { rel_dir + "/" + name }
-        let child_repo_rel = if str.len(repo_rel_dir) == 0 { name } else { repo_rel_dir + "/" + name }
-        if ignores.is_ignored(child_repo_rel, is_dir) { i += 1; continue }
-        if is_dir {
-            if !stream_grep_dir(e, sm, home, root_is_cwd, child_abs, child_rel, child_repo_rel, mut ignores, pats, ci_fs, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut visited, mut batch_abss, mut batch_showns) {
-                if has_gi { ignores.pop_file() }
-                return false
+        let child_rel = rel_pfx + name
+        if same_rel {
+            if ignores.is_ignored(child_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                if !stream_grep_dir(e, sm, home, root_is_cwd, child_abs, child_rel, child_rel, mut ignores, pats, ci_fs, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut visited, mut batch_abss, mut batch_showns) {
+                    if has_gi { ignores.pop_file() }
+                    return false
+                }
+            } else {
+                visited[0] = visited[0] + 1
+                if (visited[0] & 255) == 0 && e.cancel.requested() {
+                    if has_gi { ignores.pop_file() }
+                    return false
+                }
+                if filter_accepts(pats, child_rel, ci_fs) {
+                    if !file_allowed_fast(e, sm, home, child_abs, child_abs, dt) {
+                        st.skipped += 1
+                    } else if root_is_cwd {
+                        if visited[0] <= CONTENT_SEQ_WARMUP {
+                            st.search_file(re_whole, re_line, has_dollar, child_abs, child_rel)
+                        } else {
+                            batch_abss.push(child_abs)
+                            batch_showns.push(child_rel)
+                            if batch_abss.len() >= CONTENT_BATCH_SIZE {
+                                flush_content_batch(e, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut batch_abss, mut batch_showns)
+                            }
+                        }
+                    } else {
+                        let shown = shown_path(e, child_abs)
+                        if visited[0] <= CONTENT_SEQ_WARMUP {
+                            st.search_file(re_whole, re_line, has_dollar, child_abs, shown)
+                        } else {
+                            batch_abss.push(child_abs)
+                            batch_showns.push(shown)
+                            if batch_abss.len() >= CONTENT_BATCH_SIZE {
+                                flush_content_batch(e, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut batch_abss, mut batch_showns)
+                            }
+                        }
+                    }
+                }
             }
         } else {
-            visited[0] = visited[0] + 1
-            if (visited[0] & 255) == 0 && e.cancel.requested() {
-                if has_gi { ignores.pop_file() }
-                return false
-            }
-            if filter_accepts(pats, child_rel, ci_fs) {
-                if !file_allowed_fast(e, sm, home, child_abs, child_abs, dt) {
-                    st.skipped += 1
-                } else {
-                    let shown = if root_is_cwd { child_rel } else { shown_path(e, child_abs) }
-                    if visited[0] <= CONTENT_SEQ_WARMUP {
-                        st.search_file(re_whole, re_line, has_dollar, child_abs, shown)
+            let child_repo_rel = repo_pfx + name
+            if ignores.is_ignored(child_repo_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                if !stream_grep_dir(e, sm, home, root_is_cwd, child_abs, child_rel, child_repo_rel, mut ignores, pats, ci_fs, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut visited, mut batch_abss, mut batch_showns) {
+                    if has_gi { ignores.pop_file() }
+                    return false
+                }
+            } else {
+                visited[0] = visited[0] + 1
+                if (visited[0] & 255) == 0 && e.cancel.requested() {
+                    if has_gi { ignores.pop_file() }
+                    return false
+                }
+                if filter_accepts(pats, child_rel, ci_fs) {
+                    if !file_allowed_fast(e, sm, home, child_abs, child_abs, dt) {
+                        st.skipped += 1
+                    } else if root_is_cwd {
+                        if visited[0] <= CONTENT_SEQ_WARMUP {
+                            st.search_file(re_whole, re_line, has_dollar, child_abs, child_rel)
+                        } else {
+                            batch_abss.push(child_abs)
+                            batch_showns.push(child_rel)
+                            if batch_abss.len() >= CONTENT_BATCH_SIZE {
+                                flush_content_batch(e, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut batch_abss, mut batch_showns)
+                            }
+                        }
                     } else {
-                        batch_abss.push(child_abs)
-                        batch_showns.push(shown)
-                        if batch_abss.len() >= CONTENT_BATCH_SIZE {
-                            flush_content_batch(e, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut batch_abss, mut batch_showns)
+                        let shown = shown_path(e, child_abs)
+                        if visited[0] <= CONTENT_SEQ_WARMUP {
+                            st.search_file(re_whole, re_line, has_dollar, child_abs, shown)
+                        } else {
+                            batch_abss.push(child_abs)
+                            batch_showns.push(shown)
+                            if batch_abss.len() >= CONTENT_BATCH_SIZE {
+                                flush_content_batch(e, pattern, line_pfx, re_whole, re_line, has_dollar, mut st, mut batch_abss, mut batch_showns)
+                            }
                         }
                     }
                 }
@@ -1125,10 +1341,11 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         matched_files: 0, total_matches: 0, skipped: 0,
         exact_lit: exact_lit, lit_prefix: lit_prefix,
         out: Bytes.with_capacity(1024), files: StrVec.new(), file_mtimes: Vec.new(),
+        scratch: Bytes.with_capacity(HEAD_READ_BYTES),
     }
 
     let sm = gate.new_sensitive_matcher(e.env)
-    let home = sm.home
+    let home = util.str_clone(sm.home)
     if !fs.is_dir(target) {
         st.search_file(re_whole, re_line, has_dollar, target, shown_path(e, target))
     } else if mode != MODE_FILES {
@@ -1146,7 +1363,7 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
             return tools.err_out("[cancelled]")
         }
     } else {
-        // MODE_FILES: unsorted walk + 6-worker zero-clone parallel scan for large repos!
+        // MODE_FILES: unsorted walk + bounded parallel scan for large repos!
         let walked = glob.walk_files_unsorted(target)
         let target_is_cwd = str.eq(util.trim_end_chars(target, "/"), e.cwd)
         let ci_fs = is_ci_fs()
@@ -1154,42 +1371,46 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         var filt_showns = StrVec.with_capacity(walked.abss.len())
         var i: i64 = 0
         while i < walked.rels.len() {
-            if (i & 255) == 0 && e.cancel.requested() { return tools.err_out("[cancelled]") }
+            if (i & 255) == 0 && e.cancel.requested() {
+                return tools.err_out("[cancelled]")
+            }
             let rel = walked.rels.get(i)
             if !filter_accepts(pats, rel, ci_fs) { i += 1; continue }
             let abs = walked.abss.get(i)
             if !file_allowed_fast(e, sm, home, abs, abs, walked.kinds[i]) { st.skipped += 1; i += 1; continue }
             filt_abss.push(abs)
-            filt_showns.push(if target_is_cwd { rel } else { shown_path(e, abs) })
+            if target_is_cwd {
+                filt_showns.push(rel)
+            } else {
+                filt_showns.push(shown_path(e, abs))
+            }
             i += 1
         }
-        if filt_abss.len() >= 24 {
+        let f_workers = if filt_abss.len() >= 24 { acquire_search_workers(4) } else { 0 }
+        if f_workers > 0 {
             let shared_in = Shared.new(ParallelInputs { abss: take filt_abss, showns: take filt_showns })
             let next_idx = Shared.new(AtomicI64.new(0))
             let phit = Shared.new(Mutex.new(ParallelHit { files: StrVec.new(), mtimes: Vec.new() }))
-            let i1 = shared_in.clone(); let n1 = next_idx.clone(); let o1 = phit.clone(); let c1 = e.cancel.clone_token()
-            let p1 = util.str_clone(pattern); let wp1 = util.str_clone(whole_pfx); let lp1 = util.str_clone(line_pfx); let el1 = util.str_clone(exact_lit); let lpx1 = util.str_clone(lit_prefix)
-            let i2 = shared_in.clone(); let n2 = next_idx.clone(); let o2 = phit.clone(); let c2 = e.cancel.clone_token()
-            let p2 = util.str_clone(pattern); let wp2 = util.str_clone(whole_pfx); let lp2 = util.str_clone(line_pfx); let el2 = util.str_clone(exact_lit); let lpx2 = util.str_clone(lit_prefix)
-            let i3 = shared_in.clone(); let n3 = next_idx.clone(); let o3 = phit.clone(); let c3 = e.cancel.clone_token()
-            let p3 = util.str_clone(pattern); let wp3 = util.str_clone(whole_pfx); let lp3 = util.str_clone(line_pfx); let el3 = util.str_clone(exact_lit); let lpx3 = util.str_clone(lit_prefix)
-            let i4 = shared_in.clone(); let n4 = next_idx.clone(); let o4 = phit.clone(); let c4 = e.cancel.clone_token()
-            let p4 = util.str_clone(pattern); let wp4 = util.str_clone(whole_pfx); let lp4 = util.str_clone(line_pfx); let el4 = util.str_clone(exact_lit); let lpx4 = util.str_clone(lit_prefix)
-            let i5 = shared_in.clone(); let n5 = next_idx.clone(); let o5 = phit.clone(); let c5 = e.cancel.clone_token()
-            let p5 = util.str_clone(pattern); let wp5 = util.str_clone(whole_pfx); let lp5 = util.str_clone(line_pfx); let el5 = util.str_clone(exact_lit); let lpx5 = util.str_clone(lit_prefix)
-            var h1 = thread.spawn(move || grep_files_parallel_worker(i1, n1, p1, wp1, lp1, el1, lpx1, multiline, has_dollar, c1, o1))
-            var h2 = thread.spawn(move || grep_files_parallel_worker(i2, n2, p2, wp2, lp2, el2, lpx2, multiline, has_dollar, c2, o2))
-            var h3 = thread.spawn(move || grep_files_parallel_worker(i3, n3, p3, wp3, lp3, el3, lpx3, multiline, has_dollar, c3, o3))
-            var h4 = thread.spawn(move || grep_files_parallel_worker(i4, n4, p4, wp4, lp4, el4, lpx4, multiline, has_dollar, c4, o4))
-            var h5 = thread.spawn(move || grep_files_parallel_worker(i5, n5, p5, wp5, lp5, el5, lpx5, multiline, has_dollar, c5, o5))
-            // Main thread works as worker #6!
+            var handles = Vec.new()
+            var wi: i64 = 0
+            while wi < f_workers {
+                let ic = shared_in.clone(); let nc = next_idx.clone(); let oc = phit.clone(); let cc = e.cancel.clone_token()
+                let pc = util.str_clone(pattern); let wpc = util.str_clone(whole_pfx); let lpc = util.str_clone(line_pfx); let elc = util.str_clone(exact_lit); let lpxc = util.str_clone(lit_prefix)
+                handles.push(thread.spawn(move || grep_files_parallel_worker(ic, nc, pc, wpc, lpc, elc, lpxc, multiline, has_dollar, cc, oc)))
+                wi += 1
+            }
+            // Main thread works as an extra worker!
             let _ = grep_files_parallel_worker(shared_in.clone(), next_idx.clone(), pattern, whole_pfx, line_pfx, exact_lit, lit_prefix, multiline, has_dollar, e.cancel.clone_token(), phit.clone())
-            let _ = h1.join()
-            let _ = h2.join()
-            let _ = h3.join()
-            let _ = h4.join()
-            let _ = h5.join()
-            if e.cancel.requested() { return tools.err_out("[cancelled]") }
+            var hwi: i64 = 0
+            while hwi < handles.len() {
+                var h = handles[hwi]
+                let _ = h.join()
+                hwi += 1
+            }
+            release_search_workers(f_workers)
+            if e.cancel.requested() {
+                return tools.err_out("[cancelled]")
+            }
             var g = phit.get().lock()
             var hi: i64 = 0
             while hi < g.get().files.len() {
@@ -1218,6 +1439,7 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
     }
     let note = policy_note(st.skipped)
     if st.matched_files == 0 {
+        sys.release_memory()
         return tools.ok_out(if str.len(note) > 0 { "No matches found\n" + note } else { "No matches found" })
     }
     if st.truncated {
@@ -1227,7 +1449,9 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         st.out.push_str("[" + str.from_i64(st.total_matches) + " matching lines in " + str.from_i64(st.matched_files) + " files]\n")
     }
     if str.len(note) > 0 { st.out.push_str(note) }
-    tools.ok_out(st.out.to_str())
+    let s = st.out.to_str()
+    sys.release_memory()
+    tools.ok_out_owned(take s)
 }
 
 test "search glob and grep tools" {

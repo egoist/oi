@@ -363,6 +363,7 @@ fn default_on_update(u: engine_types.Update) {
     let _ = u
 }
 
+@cold
 fn default_asker(a: engine_types.Ask) -> i64 {
     let _ = a
     engine_types.ASK_NO
@@ -1092,6 +1093,17 @@ impl Kernel {
         }
     }
 
+    pub fn has_pending_updates(self, sub_id: i64) -> bool {
+        var i: i64 = 0
+        while i < self.subs.len() {
+            if self.subs[i].id == sub_id {
+                return self.subs[i].items.len() > 0
+            }
+            i += 1
+        }
+        false
+    }
+
     pub fn drain_updates(mut self, sub_id: i64) -> Vec[engine_types.Update] {
         var i: i64 = 0
         while i < self.subs.len() {
@@ -1212,6 +1224,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn request_approval(
         mut self,
         scope_id: i64,
@@ -1454,7 +1467,11 @@ impl Kernel {
                 self.hook_approved(c.target_id, c.text)
             }
         } else if c.kind == engine_types.COMP_TOOL_RAW_DONE {
-            self.dispatch_finish(c.target_id, c.ok, c.text)
+            if c.sub_kind == 1 {
+                self.dispatch_finish_plain(c.target_id, c.ok, c.text)
+            } else {
+                self.dispatch_finish(c.target_id, c.ok, c.text)
+            }
         } else if c.kind == engine_types.COMP_BEFORE_TOOL {
             // Shell hook single step completion (reusing COMP_BEFORE_TOOL for shell hook step)
             let shr = hooks.ShellHookResult {
@@ -1523,6 +1540,7 @@ impl Kernel {
         self.run_hooks(scope_id, config.HOOK_NOTIFICATION, payload, "", HOOK_OWNER_NOTIFY, 0)
     }
 
+    @cold
     fn step_hook_run(mut self, hid: i64) with fs.Read + fs.Write {
         let hi = self.find_hook_idx(hid)
         if hi < 0 { return }
@@ -1569,6 +1587,7 @@ impl Kernel {
         self.finish_hook_run(hid)
     }
 
+    @cold
     fn hook_approved(mut self, hid: i64, ans_str: str) with fs.Read + fs.Write {
         let hi = self.find_hook_idx(hid)
         if hi < 0 { return }
@@ -2053,50 +2072,56 @@ impl Kernel {
         }
 
         let sid = util.str_clone(self.scopes.scopes[sc].sid)
-        let path = self.store.head_path(sid)
-        // Incremental MsgBuilder: O(1) per step instead of O(N^2) full-history re-parse!
-        var can_inc = self.turns[ti].built_ev_count > 0 && path.len() >= self.turns[ti].built_ev_count &&
-                      str.eq(path.ids.get(self.turns[ti].built_ev_count - 1), self.turns[ti].built_last_id)
-        if can_inc {
-            var ci = self.turns[ti].built_ev_count
-            while ci < path.len() {
-                if str.eq(path.kinds.get(ci), "compaction") { can_inc = false; break }
-                ci += 1
+        // Incremental path fetch & MsgBuilder: O(delta) per step both before AND after compaction!
+        var can_inc = false
+        if self.turns[ti].built_ev_count > 0 && self.turns[ti].built_ev_count == self.turns[ti].path.len() && str.len(self.turns[ti].built_last_id) > 0 {
+            let delta = self.store.path_since(sid, self.turns[ti].built_last_id)
+            if delta.connected {
+                var has_comp = false
+                var di: i64 = 0
+                while di < delta.events.len() {
+                    if str.eq(delta.events.kinds.get(di), "compaction") { has_comp = true; break }
+                    di += 1
+                }
+                if !has_comp {
+                    di = 0
+                    while di < delta.events.len() {
+                        let pay_text = delta.events.payloads.get(di)
+                        self.turns[ti].msg_builder.append_event(delta.events.kinds.get(di), pay_text)
+                        di += 1
+                    }
+                    self.turns[ti].path.append_from(delta.events)
+                    store.release_events(delta.events)
+                    self.turns[ti].built_ev_count = self.turns[ti].path.len()
+                    if self.turns[ti].path.len() > 0 {
+                        util.release(self.turns[ti].built_last_id)
+                        self.turns[ti].built_last_id = self.turns[ti].path.ids.get(self.turns[ti].path.len() - 1)
+                    }
+                    can_inc = true
+                } else {
+                    self.turns[ti].path.append_from(delta.events)
+                    store.release_events(delta.events)
+                }
+            } else {
+                store.release_events(self.turns[ti].path)
+                self.turns[ti].path = delta.events
             }
+        } else {
+            let full_path = self.store.head_path(sid)
+            store.release_events(self.turns[ti].path)
+            self.turns[ti].path = full_path
         }
+
         var bc = context.BuiltContext { json: "[]", tokens: 0 }
         if can_inc {
-            var ci = self.turns[ti].built_ev_count
-            while ci < path.len() {
-                let pay_text = path.payloads.get(ci) // named, so that Grace frees it
-                self.turns[ti].msg_builder.append_event(path.kinds.get(ci), pay_text)
-                ci += 1
-            }
-            self.turns[ti].built_ev_count = path.len()
-            if path.len() > 0 {
-                util.release(self.turns[ti].built_last_id)
-                self.turns[ti].built_last_id = path.ids.get(path.len() - 1)
-            }
             bc = self.turns[ti].msg_builder.snapshot()
         } else {
-            let vis = context.visible(path)
-            if !vis.has_compaction {
-                var mb = context.MsgBuilder.new()
-                var ci: i64 = 0
-                while ci < path.len() {
-                    let pay_text = path.payloads.get(ci) // named, so that Grace frees it
-                    mb.append_event(path.kinds.get(ci), pay_text)
-                    ci += 1
-                }
-                bc = mb.snapshot()
-                self.turns[ti].msg_builder = take mb
-                self.turns[ti].built_ev_count = path.len()
-                self.turns[ti].built_last_id = if path.len() > 0 { path.ids.get(path.len() - 1) } else { "" }
-            } else {
-                self.turns[ti].built_ev_count = 0
-                self.turns[ti].built_last_id = ""
-                bc = context.build_messages_with_tokens(path)
-            }
+            var mb = context.builder_for(self.turns[ti].path)
+            bc = mb.snapshot()
+            self.turns[ti].msg_builder = take mb
+            self.turns[ti].built_ev_count = self.turns[ti].path.len()
+            util.release(self.turns[ti].built_last_id)
+            self.turns[ti].built_last_id = if self.turns[ti].path.len() > 0 { self.turns[ti].path.ids.get(self.turns[ti].path.len() - 1) } else { "" }
         }
         if self.turns[ti].cached_created_ns <= 0 {
             let ps = context.prompt_scope_id(self.scopes, sc)
@@ -2122,7 +2147,7 @@ impl Kernel {
         let tools_j = if !self.turns[ti].tools_json_dirty && !plane_dyn_tools && str.len(self.turns[ti].cached_tools_json) > 0 {
             util.str_clone(self.turns[ti].cached_tools_json)
         } else {
-            let tj = self.active_tools_json(sc, path)
+            let tj = self.active_tools_json(sc, self.turns[ti].path)
             if !plane_dyn_tools {
                 util.release(self.turns[ti].cached_tools_json)
                 self.turns[ti].cached_tools_json = util.str_clone(tj)
@@ -2130,10 +2155,8 @@ impl Kernel {
             }
             tj
         }
-        let anc = context.anchored(path)
+        let anc = context.anchored(self.turns[ti].path)
         let est = if anc >= 0 { anc } else { context.tokens_of(str.len(sys_p) + str.len(tools_j)) + bc.tokens }
-        store.release_events(self.turns[ti].path)
-        self.turns[ti].path = path
         util.release(self.turns[ti].messages_json)
         self.turns[ti].messages_json = bc.json
         util.release(self.turns[ti].sys_prompt)
@@ -2144,12 +2167,11 @@ impl Kernel {
         self.turns[ti].estimate = est
         if context.needs_compaction(self.cfg, self.scopes.scopes[sc].model, self.turns[ti].path, est) {
             self.turns[ti].has_step_cache = false
-            self.turns[ti].built_ev_count = 0
-            self.turns[ti].built_last_id = ""
-            // The summary needs room for another copy of the conversation
+            // Drop rendered messages_json so compaction never holds two copies in RAM,
+            // while keeping `msg_builder` / `sys_prompt` / `tools_json` intact so both
+            // cached compaction and fallback-on-failure avoid re-parsing `path`!
             util.release(self.turns[ti].messages_json)
             self.turns[ti].messages_json = ""
-            self.turns[ti].msg_builder = context.MsgBuilder.new()
             self.turn_start_compaction(tid, context.COMPACT_CACHED)
             return
         }
@@ -2278,6 +2300,7 @@ impl Kernel {
     fn build_compaction_request(
         mut self,
         scope_id: i64,
+        ti: i64,
         path: store.EventList,
         focus: str,
         mode: i64,
@@ -2311,9 +2334,16 @@ impl Kernel {
         var tools_json = "[]"
         var inp_est = estimate
         if mode == context.COMPACT_CACHED {
-            system = self.system_prompt_for(scope_id)
-            msgs_json = context.build_messages_asking(path, instr_s)
-            tools_json = self.active_tools_json(scope_id, path)
+            let can_reuse = ti >= 0 && self.turns[ti].built_ev_count > 0 && self.turns[ti].built_ev_count == path.len()
+            if can_reuse {
+                system = if str.len(self.turns[ti].sys_prompt) > 0 { util.str_clone(self.turns[ti].sys_prompt) } else { self.system_prompt_for(scope_id) }
+                msgs_json = self.turns[ti].msg_builder.snapshot_asking(instr_s)
+                tools_json = if str.len(self.turns[ti].tools_json) > 0 { util.str_clone(self.turns[ti].tools_json) } else { self.active_tools_json(scope_id, path) }
+            } else {
+                system = self.system_prompt_for(scope_id)
+                msgs_json = context.build_messages_asking(path, instr_s)
+                tools_json = self.active_tools_json(scope_id, path)
+            }
         } else {
             let vis = context.visible(path)
             var prev = ""
@@ -2376,7 +2406,7 @@ impl Kernel {
         self.turns[ti].compact_mode = m
         let cap = self.turns[ti].rejected_tokens / 2
         let focus = if self.turns[ti].has_compact_only { util.str_clone(self.turns[ti].compact_only) } else { "" }
-        let req = self.build_compaction_request(sc, self.turns[ti].path, focus, m, self.turns[ti].estimate, cap)
+        let req = self.build_compaction_request(sc, ti, self.turns[ti].path, focus, m, self.turns[ti].estimate, cap)
         if self.turns[ti].has_compact_only {
             self.notice_for(sc, "compacting the conversation")
         } else {
@@ -2440,7 +2470,9 @@ impl Kernel {
         sb.push_str("}}")
 
         let ev = self.store.append(s.sid, "compaction", sb.finish(), "", res.tokens_in, res.tokens_out, false)
-        if !ev.found {
+        let ev_ok = ev.found
+        store.release_event(ev)
+        if !ev_ok {
             let why = self.store.errmsg()
             self.notice_for(sc, "compaction failed: " + why)
             if self.turns[ti].has_compact_only { self.turn_finish(tid, "error", why); return }
@@ -2453,12 +2485,41 @@ impl Kernel {
             self.turn_finish(tid, "compacted", "")
             return
         }
-        let p2 = self.store.head_path(s.sid)
-        let e2 = self.estimate_input(sc, p2)
-        store.release_events(self.turns[ti].path)
-        self.turns[ti].path = p2
+        let prev_last = if self.turns[ti].path.len() > 0 { self.turns[ti].path.ids.get(self.turns[ti].path.len() - 1) } else { "" }
+        let delta = self.store.path_since(s.sid, prev_last)
+        if delta.connected {
+            self.turns[ti].path.append_from(delta.events)
+            store.release_events(delta.events)
+        } else {
+            store.release_events(self.turns[ti].path)
+            self.turns[ti].path = delta.events
+        }
+        var mb = context.builder_for(self.turns[ti].path)
+        let bc = mb.snapshot()
+        let sys_p = if !self.turns[ti].sys_prompt_dirty && !(self.plane_started && (self.plane.prompts.len() > 0 || self.plane.mcp.servers.len() > 0)) && str.len(self.turns[ti].cached_sys_prompt) > 0 {
+            util.str_clone(self.turns[ti].cached_sys_prompt)
+        } else {
+            self.system_prompt_for_cached(sc, self.turns[ti].cached_created_ns)
+        }
+        let tools_j = if !self.turns[ti].tools_json_dirty && !(self.plane_started && (self.plane.tools.len() > 0 || self.plane.mcp.servers.len() > 0)) && str.len(self.turns[ti].cached_tools_json) > 0 {
+            util.str_clone(self.turns[ti].cached_tools_json)
+        } else {
+            self.active_tools_json(sc, self.turns[ti].path)
+        }
+        let anc = context.anchored(self.turns[ti].path)
+        let e2 = if anc >= 0 { anc } else { context.tokens_of(str.len(sys_p) + str.len(tools_j)) + bc.tokens }
+        self.turns[ti].msg_builder = take mb
+        self.turns[ti].built_ev_count = self.turns[ti].path.len()
+        util.release(self.turns[ti].built_last_id)
+        self.turns[ti].built_last_id = if self.turns[ti].path.len() > 0 { self.turns[ti].path.ids.get(self.turns[ti].path.len() - 1) } else { "" }
+        util.release(self.turns[ti].messages_json)
+        self.turns[ti].messages_json = bc.json
+        util.release(self.turns[ti].sys_prompt)
+        self.turns[ti].sys_prompt = sys_p
+        util.release(self.turns[ti].tools_json)
+        self.turns[ti].tools_json = tools_j
         self.turns[ti].estimate = e2
-        self.turns[ti].has_step_cache = false
+        self.turns[ti].has_step_cache = true
         self.turn_start_model(tid)
     }
 
@@ -2505,7 +2566,15 @@ impl Kernel {
         let sc = self.turns[ti].scope_id
         if !self.turns[ti].has_step_cache {
             util.release(self.turns[ti].messages_json)
-            self.turns[ti].messages_json = context.build_messages(self.turns[ti].path)
+            if self.turns[ti].built_ev_count > 0 && self.turns[ti].built_ev_count == self.turns[ti].path.len() {
+                let bc = self.turns[ti].msg_builder.snapshot()
+                self.turns[ti].messages_json = bc.json
+                if str.len(self.turns[ti].sys_prompt) > 0 && str.len(self.turns[ti].tools_json) > 0 {
+                    self.turns[ti].has_step_cache = true
+                }
+            } else {
+                self.turns[ti].messages_json = context.build_messages(self.turns[ti].path)
+            }
         }
         if self.plane_started {
             if self.plane.start_transform_messages(self.scopes.scopes[sc].sid, self.turns[ti].messages_json, tid) {
@@ -2818,6 +2887,7 @@ impl Kernel {
         let ti = self.find_turn_idx(tid)
         if ti < 0 || self.turns[ti].done { return }
         self.turns[ti].dispatching = true
+        let max_conc: i64 = 6
         var started = true
         while started {
             started = false
@@ -2825,13 +2895,26 @@ impl Kernel {
             if ti_now < 0 { return }
             let sc = self.turns[ti_now].scope_id
             let n = self.turns[ti_now].slots.len()
+            var running: i64 = 0
+            var search_running: i64 = 0
+            var rj: i64 = 0
+            while rj < n {
+                if self.turns[ti_now].slots[rj].state == SLOT_RUNNING {
+                    running += 1
+                    let rn = self.turns[ti_now].slots[rj].name
+                    if str.eq(rn, "glob") || str.eq(rn, "grep") { search_running += 1 }
+                }
+                rj += 1
+            }
             var i: i64 = 0
             while i < n {
                 if self.turns[ti_now].slots[i].state == SLOT_WAITING && !self.turn_slot_waits_on(ti_now, i) {
+                    let sname = self.turns[ti_now].slots[i].name
+                    let is_search = str.eq(sname, "glob") || str.eq(sname, "grep")
                     if self.scopes.scopes[sc].cancel.requested() {
                         self.turns[ti_now].slots[i].result_json = "{\"content\":\"not executed: the turn was cancelled\",\"is_error\":true}"
                         self.turns[ti_now].slots[i].state = SLOT_DONE
-                    } else {
+                    } else if running < max_conc && (!is_search || search_running < 2) {
                         self.turns[ti_now].slots[i].state = SLOT_RUNNING
                         self.turns[ti_now].slots[i].ran = true
                         let call_id = util.str_clone(self.turns[ti_now].slots[i].id)
@@ -2839,6 +2922,11 @@ impl Kernel {
                         let inp = util.str_clone(self.turns[ti_now].slots[i].input_json)
                         started = true
                         self.dispatch_start(sc, engine_types.ORIG_LOOP, call_id, name, inp, CALL_OWNER_TURN_SLOT, tid, i)
+                        let ti_after = self.find_turn_idx(tid)
+                        if ti_after >= 0 && i < self.turns[ti_after].slots.len() && self.turns[ti_after].slots[i].state == SLOT_RUNNING {
+                            running += 1
+                            if is_search { search_running += 1 }
+                        }
                     }
                 }
                 i += 1
@@ -2934,14 +3022,14 @@ impl Kernel {
             var files_raw = ""
             if self.turns[ti].slots[i].direct_out {
                 is_err = self.turns[ti].slots[i].out_is_error
-                content = util.str_clone(self.turns[ti].slots[i].out_content)
-                ch = util.str_clone(self.turns[ti].slots[i].out_child)
-                usage_raw = util.str_clone(self.turns[ti].slots[i].out_usage)
-                imgs_raw = util.str_clone(self.turns[ti].slots[i].out_images)
-                atts_raw = util.str_clone(self.turns[ti].slots[i].out_attachments)
-                files_raw = util.str_clone(self.turns[ti].slots[i].out_files)
+                content = self.turns[ti].slots[i].out_content
+                ch = self.turns[ti].slots[i].out_child
+                usage_raw = self.turns[ti].slots[i].out_usage
+                imgs_raw = self.turns[ti].slots[i].out_images
+                atts_raw = self.turns[ti].slots[i].out_attachments
+                files_raw = self.turns[ti].slots[i].out_files
             } else {
-                let sl_res = util.str_clone(self.turns[ti].slots[i].result_json)
+                let sl_res = self.turns[ti].slots[i].result_json
                 let doc = json.parse(sl_res)
                 let ok_doc = doc.is_valid() && doc.root_kind() == json_util.J_OBJECT
                 is_err = if ok_doc { json_util.obj_bool_or(doc, 0, "is_error", false) } else { false }
@@ -2995,12 +3083,14 @@ impl Kernel {
             sb.push_byte(125)
             let record = sb.finish()
             let _ = self.store.add(sid, "tool_result", record, "", 0, 0, true)
+            release_slot(self.turns[ti].slots[i])
             i += 1
         }
-        if batched_tx { let _ = self.store.commit_tx() }
-        i = 0
-        while i < n { release_slot(self.turns[ti].slots[i]); i += 1 }
         self.turns[ti].slots = Vec.new()
+        if batched_tx {
+            let _ = self.store.commit_tx()
+            sys.release_memory()
+        }
         self.turn_flush_note(tid)
         if self.scopes.scopes[sc].cancel.requested() {
             self.turn_finish(tid, "cancelled", "")
@@ -3537,13 +3627,14 @@ impl Kernel {
         }
 
         // Prepare worker inputs on main thread
-        self.ensure_child_env()
         let env_c = util.clone_dict(self.env)
-        let child_env_c = util.clone_dict(self.child_env)
+        var child_env_c = Dict.new()
         let cancel_c = self.scopes.scopes[sc].cancel.clone_token()
         var bash_argv = StrVec.new()
         var bash_timeout: i64 = self.cfg.bash_timeout_ms
         if str.eq(name, "bash") {
+            self.ensure_child_env()
+            child_env_c = util.clone_dict(self.child_env)
             let doc = json.parse(inp)
             let cmd = if doc.is_valid() { doc.obj_get_str(0, "command") } else { "" }
             bash_argv = self.shell_argv_for(sc, inp, cmd)
@@ -3561,10 +3652,11 @@ impl Kernel {
         } else { StrVec.new() }
         let net_on = self.scopes.network(self.cfg, sc)
         let allow_priv = self.cfg.web_fetch_allow_private_dns
-        let ws_backend = web_search_backend_from_name(self.cfg.web_search_provider)
-        let ws_url = util.str_clone(self.cfg.web_search_url)
-        let ws_ke = util.str_clone(self.cfg.web_search_key_env)
-        let ws_kk = util.str_clone(self.cfg.web_search_key_keychain)
+        let is_web_search = str.eq(name, "web_search")
+        let ws_backend = if is_web_search { web_search_backend_from_name(self.cfg.web_search_provider) } else { 0 }
+        let ws_url = if is_web_search { util.str_clone(self.cfg.web_search_url) } else { "" }
+        let ws_ke = if is_web_search { util.str_clone(self.cfg.web_search_key_env) } else { "" }
+        let ws_kk = if is_web_search { util.str_clone(self.cfg.web_search_key_keychain) } else { "" }
         let q = self.queue.clone_handle()
         self.inflight += 1
         thread.spawn(move || {
@@ -3573,9 +3665,16 @@ impl Kernel {
                 bash_argv, bash_timeout, search_perms,
                 net_on, trusted_hosts, allow_priv, ws_backend, ws_url, ws_ke, ws_kk,
             )
-            let env_json = coerce.envelope_result(out)
-            q.push(take engine_types.make_comp(engine_types.COMP_TOOL_RAW_DONE, pid, !out.is_error, env_json, true))
+            if out.images.len() == 0 && out.attachments.len() == 0 && !out.change.valid {
+                var c = engine_types.make_comp(engine_types.COMP_TOOL_RAW_DONE, pid, !out.is_error, out.content, true)
+                c.sub_kind = 1
+                q.push(take c)
+            } else {
+                let env_json = coerce.envelope_result(out)
+                q.push(take engine_types.make_comp(engine_types.COMP_TOOL_RAW_DONE, pid, !out.is_error, env_json, true))
+            }
             tools.release_output(out)
+            sys.release_memory()
             0
         }).detach()
     }
@@ -3618,6 +3717,46 @@ impl Kernel {
         if ch.had_before { json_util.push_quoted(mut sb, bh) } else { sb.push_str("null") }
         sb.push_str("}]")
         sb.finish()
+    }
+
+    fn dispatch_finish_plain(mut self, pid: i64, ok: bool, text: str) with fs.Read + fs.Write {
+        let ci = self.find_call_idx(pid)
+        if ci < 0 { return }
+        let sc = self.calls[ci].scope_id
+        let tname = util.str_clone(self.calls[ci].tool.name)
+        self.calls[ci].out_content = util.str_clone(text)
+        self.calls[ci].out_is_error = !ok
+        self.calls[ci].out_images = ""
+        self.calls[ci].out_attachments = ""
+        self.calls[ci].out_files = ""
+        self.calls[ci].out_footer = ""
+        self.calls[ci].out_has_meta = false
+        self.calls[ci].out_child = ""
+        self.calls[ci].out_agent = ""
+        self.calls[ci].out_usage = ""
+
+        if self.any_hooks(config.HOOK_AFTER_TOOL) {
+            let s = self.scopes.scopes[sc]
+            let trunc = util.truncate_middle(self.calls[ci].out_content, 65536)
+            var sb = StringBuilder.new()
+            sb.push_str("{\"event\":\"after_tool\",\"name\":")
+            json_util.push_quoted(mut sb, tname)
+            sb.push_str(",\"input\":")
+            sb.push_str(if str.len(self.calls[ci].input_json) > 0 { self.calls[ci].input_json } else { "{}" })
+            sb.push_str(",\"content\":")
+            json_util.push_quoted(mut sb, trunc)
+            sb.push_str(",\"is_error\":" + (if !ok { "true" } else { "false" }))
+            sb.push_str(",\"origin\":")
+            json_util.push_quoted(mut sb, engine_types.origin_name(self.calls[ci].origin))
+            sb.push_str(",\"session_id\":")
+            json_util.push_quoted(mut sb, s.sid)
+            sb.push_str(",\"agent\":")
+            json_util.push_quoted(mut sb, s.agent)
+            sb.push_byte(125)
+            self.run_hooks(sc, config.HOOK_AFTER_TOOL, sb.finish(), tname, HOOK_OWNER_CALL_AFTER, pid)
+            return
+        }
+        self.dispatch_deliver(pid)
     }
 
     fn dispatch_finish_output(mut self, pid: i64, out: tools.ToolOutput) with fs.Read + fs.Write {
@@ -3888,8 +4027,9 @@ impl Kernel {
             let framed = gate.taint_wrap(src, content)
             content = framed
         }
-        let for_caller = util.str_clone(content)
-        if str.len(note) + str.len(footer) > 0 {
+        let has_tail = str.len(note) + str.len(footer) > 0
+        let for_caller = if origin == engine_types.ORIG_PLUGIN && has_tail { util.str_clone(content) } else { "" }
+        if has_tail {
             let tail = (if str.len(note) > 0 { "\n" + note } else { "" }) + (if str.len(footer) > 0 { "\n" + footer } else { "" })
             let joined = content + tail
             content = joined
@@ -3921,7 +4061,7 @@ impl Kernel {
             // Each text goes straight to the call: a second name for it would keep it from being freed
             let loop_ = origin == engine_types.ORIG_LOOP
             self.turn_slot_done_direct(
-                owner_id, owner_sub, if origin == engine_types.ORIG_PLUGIN { for_caller } else { content }, is_error,
+                owner_id, owner_sub, if origin == engine_types.ORIG_PLUGIN && has_tail { for_caller } else { content }, is_error,
                 if loop_ { images } else { "" }, if loop_ { attachments } else { "" }, files,
                 if has_meta { child } else { "" }, if has_meta { usage } else { "" },
             )
@@ -3931,7 +4071,7 @@ impl Kernel {
 
         var osb = StringBuilder.new()
         osb.push_str("{\"content\":")
-        json_util.push_quoted(mut osb, if origin == engine_types.ORIG_PLUGIN { for_caller } else { content })
+        json_util.push_quoted(mut osb, if origin == engine_types.ORIG_PLUGIN && has_tail { for_caller } else { content })
         osb.push_str(",\"is_error\":" + (if is_error { "true" } else { "false" }))
         if str.len(images) > 0 && origin == engine_types.ORIG_LOOP { osb.push_str(",\"images\":" + images) }
         if str.len(attachments) > 0 && origin == engine_types.ORIG_LOOP { osb.push_str(",\"attachments\":" + attachments) }
@@ -3956,6 +4096,7 @@ impl Kernel {
         self.cfg.subagents != config.SUBAGENTS_OFF && self.scopes.can_spawn(self.cfg, scope_id)
     }
 
+    @cold
     fn start_agent(mut self, pid: i64) with fs.Read + fs.Write {
         let ci = self.find_call_idx(pid)
         if ci < 0 { return }
@@ -4052,6 +4193,7 @@ impl Kernel {
         self.spawn_agent(pid, parent_sc, call_id, prof, task, desc, ctx_mode, worktree, background, model, effort_in, schema_text)
     }
 
+    @cold
     fn spawn_agent(
         mut self,
         pid: i64,
@@ -4255,6 +4397,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn followup_agent(mut self, pid: i64, parent_sc: i64, to: str, doc: json.JsonDoc) with fs.Read + fs.Write {
         let stop = json_util.obj_bool_or(doc, 0, "stop", false)
         let task = util.trim_space(doc.obj_get_str(0, "task"))
@@ -4391,6 +4534,7 @@ impl Kernel {
         self.child_finish_with(cid, r)
     }
 
+    @cold
     fn child_finish_with(mut self, cid: i64, res: engine_types.TurnResult) with fs.Read + fs.Write {
         let ci = self.find_child_idx(cid)
         if ci < 0 { return }
@@ -4633,6 +4777,7 @@ impl Kernel {
         true
     }
 
+    @cold
     fn start_host_fetch(mut self, iso_id: i64, res_id: i64, plugin_name: str, payload_json: str) with fs.Read {
         let pf = host.parse_fetch_request(payload_json)
         if str.len(pf.err) > 0 {
@@ -4667,6 +4812,7 @@ impl Kernel {
         }).detach()
     }
 
+    @cold
     fn start_host_llm(mut self, iso_id: i64, res_id: i64, plugin_name: str, payload_json: str) with fs.Read + fs.Write {
         let cancel = self.global_cancel().child()
         self.plane.set_host_call_cancel(iso_id, res_id, cancel.clone_token())
@@ -4717,6 +4863,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn start_plane_tool(mut self, pid: i64) with fs.Read + fs.Write {
         let ci = self.find_call_idx(pid)
         if ci < 0 { return }
@@ -4780,6 +4927,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn drain_mcp_server_signals(mut self, srv_idx: i64) {
         let sig = self.plane.mcp.drain_signals(srv_idx)
         var i: i64 = 0
@@ -4794,11 +4942,13 @@ impl Kernel {
         }
     }
 
+    @cold
     fn prepare_mcp_server(mut self, idx: i64) with fs.Read {
         let roots = self.scopes.write_roots(self.cfg, self.env, self.base_scope_id)
         self.plane.mcp.prepare_server(idx, self.env, self.cfg, self.self_exe, roots)
     }
 
+    @cold
     fn start_mcp_catalog_batch(mut self, pid: i64, who: engine_types.SessionRef, query: str, limit: i64) with fs.Read + fs.Write {
         let _ = self.plane.mcp.ensure_project(self.env, self.cfg, who.cwd)
         var need = Vec[i64].new()
@@ -4856,6 +5006,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn start_mcp_call_tool(mut self, pid: i64, who: engine_types.SessionRef, server: str, tool: str, args_json: str) with fs.Read + fs.Write {
         let idx = self.plane.mcp.find_server_for(server, who)
         if idx < 0 {
@@ -4891,6 +5042,7 @@ impl Kernel {
         }).detach()
     }
 
+    @cold
     fn start_mcp_read_resource(mut self, pid: i64, who: engine_types.SessionRef, server: str, uri: str) with fs.Read + fs.Write {
         let idx = self.plane.mcp.find_server_for(server, who)
         if idx < 0 {
@@ -4923,6 +5075,7 @@ impl Kernel {
         }).detach()
     }
 
+    @cold
     fn start_mcp_list_batch(
         mut self,
         batch_kind: i64,
@@ -5006,6 +5159,7 @@ impl Kernel {
         }
     }
 
+    @cold
     fn start_mcp_prompt_fetch(mut self, tid: i64, full_name: str, raw_args: str, who: engine_types.SessionRef) -> bool with fs.Read + fs.Write {
         let sp = mcp.split_name(full_name)
         if !sp.ok { return false }
@@ -5046,6 +5200,7 @@ impl Kernel {
         util.str_clone(self.last_mcp_commands_json)
     }
 
+    @cold
     fn finish_mcp_op(mut self, op_id: i64, ok: bool, text: str) with fs.Read + fs.Write {
         var oi: i64 = -1
         var i: i64 = 0
@@ -5101,6 +5256,7 @@ impl Kernel {
         self.finish_mcp_batch(bi)
     }
 
+    @cold
     fn finish_mcp_batch(mut self, bi: i64) with fs.Read + fs.Write {
         let kind = self.mcp_batches[bi].kind
         let owner_kind = self.mcp_batches[bi].owner_kind
@@ -5447,6 +5603,7 @@ fn run_core_tool_worker(
     tools.bash_tool(te.cwd, bash_argv, child_env, bash_timeout, cancel)
 }
 
+@cold
 fn run_shell_hook_argv(
     argv: StrVec,
     cwd: str,

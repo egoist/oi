@@ -48,6 +48,7 @@ pub fn find_plugin_idx(cfg: config.Config, plugin: str) -> i64 {
 
 /// Parses `cfg.plugin_secrets[idx]` JSON object (`{"name":{"env":...,"keychain":...,"prefix":...}}`)
 /// into `Vec[SecretRef]`.
+@cold
 pub fn plugin_secret_refs(cfg: config.Config, plugin: str) -> Vec[SecretRef] {
     var out: Vec[SecretRef] = Vec.new()
     let pi = find_plugin_idx(cfg, plugin)
@@ -92,6 +93,7 @@ pub fn plugin_secret_refs(cfg: config.Config, plugin: str) -> Vec[SecretRef] {
     out
 }
 
+@cold
 pub fn has_plugin_secret(cfg: config.Config, plugin: str, name: str) -> bool {
     let refs = plugin_secret_refs(cfg, plugin)
     var i: i64 = 0
@@ -103,6 +105,7 @@ pub fn has_plugin_secret(cfg: config.Config, plugin: str, name: str) -> bool {
 }
 
 /// Returns why `plugin` may not fetch `url`, or `""` when allowed.
+@cold
 pub fn fetch_denied(cfg: config.Config, plugin: str, url: str) -> str {
     if !cfg.network { return "network access is off (config: network)" }
     let host = web.host_of(url)
@@ -257,6 +260,7 @@ pub struct ParsedFetch {
     pub req: mcp_http.Request,
 }
 
+@cold
 pub fn parse_fetch_request(payload_json: str) -> ParsedFetch {
     let doc = json.parse(payload_json)
     if !doc.is_valid() || doc.root_kind() != json_util.J_OBJECT {
@@ -319,6 +323,7 @@ pub fn parse_fetch_request(payload_json: str) -> ParsedFetch {
     ParsedFetch { err: "", req: req }
 }
 
+@cold
 pub fn format_fetch_response(orig_url: str, used: Vec[UsedSecret], r: mcp_http.Reply) -> FetchExecResult {
     if str.len(r.net_err) > 0 {
         return FetchExecResult { ok: false, text: redact_used(used, r.net_err), used: clone_used(used) }
@@ -357,6 +362,7 @@ pub fn format_fetch_response(orig_url: str, used: Vec[UsedSecret], r: mcp_http.R
     FetchExecResult { ok: true, text: sb.finish(), used: clone_used(used) }
 }
 
+@cold
 pub fn run_fetch(env: Dict, plugin: str, refs: Vec[SecretRef], req_in: mcp_http.Request) -> FetchExecResult with fs.Read {
     var used: Vec[UsedSecret] = Vec.new()
     let orig_url = util.str_clone(req_in.url)
@@ -402,6 +408,7 @@ pub struct ParsedLlm {
     pub req: wire_common.LlmRequest,
 }
 
+@cold
 pub fn parse_llm_request(
     cat: catalog.Catalog,
     base_model: catalog.Model,
@@ -503,6 +510,7 @@ pub fn parse_llm_request(
     ParsedLlm { err: "", sid: sid, req: req }
 }
 
+@cold
 pub fn format_llm_reply(res: wire_common.LlmResult) -> str {
     let text = title.extract_text(res.content_json)
     var sb = StringBuilder.with_capacity(str.len(text) + 128)

@@ -278,6 +278,7 @@ fn le16(b: Bytes, off: i64) -> i64 {
     (b[off] & 255) | ((b[off + 1] & 255) << 8)
 }
 
+@cold
 pub fn dimensions(f: i64, b: Bytes) -> Dimensions {
     let n = b.len()
     if f == FMT_PNG {
@@ -329,6 +330,7 @@ pub fn dimensions(f: i64, b: Bytes) -> Dimensions {
     Dimensions { ok: false, width: 0, height: 0 }
 }
 
+@cold
 pub fn from_image_bytes(b: Bytes) -> Attachment {
     let f = sniff_image(b)
     if f == FMT_NONE {
@@ -344,6 +346,7 @@ pub fn from_image_bytes(b: Bytes) -> Attachment {
     Attachment { media_type: fmt_media_type(f), data: enc.base64_encode_bytes(b), name: "", err: "" }
 }
 
+@cold
 pub fn media_from_bytes(b: Bytes, name: str) -> Attachment {
     let f = sniff(b)
     if f == FMT_NONE {
@@ -364,6 +367,7 @@ pub fn media_from_bytes(b: Bytes, name: str) -> Attachment {
     Attachment { media_type: fmt_media_type(f), data: enc.base64_encode_bytes(b), name: util.str_clone(name), err: "" }
 }
 
+@cold
 pub fn from_base64_image(media_type: str, b64_in: str) -> Attachment {
     let b64 = util.trim_space(b64_in)
     if str.len(b64) == 0 {
@@ -391,6 +395,7 @@ pub fn from_base64_image(media_type: str, b64_in: str) -> Attachment {
     Attachment { media_type: fmt_media_type(f), data: b64, name: "", err: "" }
 }
 
+@cold
 pub fn from_base64_audio(media_type: str, b64_in: str, name: str) -> Attachment {
     let b64 = util.trim_space(b64_in)
     let raw = enc.base64_decode(b64)

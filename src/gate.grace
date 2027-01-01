@@ -116,6 +116,13 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
     var homes = StrVec.new()
     var hdirs = StrVec.new()
     var links = StrVec.new()
+    var twins = StrVec.new()
+    si = 0
+    while si < stores.len() {
+        let sp = stores.get(si)
+        if fs.exists(sp) { add_twins(mut twins, sp) }
+        si += 1
+    }
     if str.len(home) > 0 {
         push_guard(mut homes, env, util.trim_end_chars(home, "/\\"))
         if homes.len() == 0 { homes.push("") } // HOME=/
@@ -128,27 +135,23 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
         }
         var j: i64 = 0
         while j < dirs.len() {
-            let dir = util.canonical_path(env, "/", util.path_join(home, dirs.get(j)))
-            push_link(mut links, homes, hdirs, dir)
-            // Dotfile managers often link the files inside instead of the directory
-            let entries = fs.read_dir_entries(dir)
-            var k: i64 = 0
-            while k < entries.len() {
-                if !entries.is_file(k) && !entries.is_dir(k) {
-                    push_link(mut links, homes, hdirs, util.canonical_path(env, dir, "./" + entries.name(k)))
+            let raw = util.path_join(home, dirs.get(j))
+            if fs.exists(raw) || fs.is_symlink(raw) {
+                let dir = util.canonical_path(env, "/", raw)
+                push_link(mut links, homes, hdirs, dir)
+                // Dotfile managers often link the files inside instead of the directory
+                let entries = fs.read_dir_entries(dir)
+                var k: i64 = 0
+                while k < entries.len() {
+                    if !entries.is_file(k) && !entries.is_dir(k) {
+                        push_link(mut links, homes, hdirs, util.canonical_path(env, dir, "./" + entries.name(k)))
+                    }
+                    k += 1
                 }
-                k += 1
+                add_twins(mut twins, dir)
             }
             j += 1
         }
-    }
-    var twins = StrVec.new()
-    si = 0
-    while si < stores.len() { add_twins(mut twins, stores.get(si)); si += 1 }
-    if str.len(home) > 0 {
-        let dirs = sensitive_dirs()
-        si = 0
-        while si < dirs.len() { add_twins(mut twins, util.canonical_path(env, "/", util.path_join(home, dirs.get(si)))); si += 1 }
     }
     si = 0
     while si < links.len() && !util.folds_paths() { add_twins(mut twins, links.get(si)); si += 1 }

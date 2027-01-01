@@ -260,6 +260,19 @@ pub fn release_comp(c: Completion) {
     wire_common.release_result(c.llm_res)
 }
 
+/// `" · 4.0k in / 49 out · 40% cached · $0.0087"`
+pub fn usage_suffix(r: TurnResult) -> str {
+    if r.tokens_in == 0 && r.tokens_out == 0 { return "" }
+    var s = " \u{00b7} " + util.human_tokens(r.tokens_in) + " in / " + util.human_tokens(r.tokens_out) + " out"
+    if r.cache_read > 0 && r.tokens_in > 0 {
+        s = s + " \u{00b7} " + str.from_i64((r.cache_read * 100) / r.tokens_in) + "% cached"
+    }
+    if r.cost_usd > 0.0 {
+        s = s + " \u{00b7} $" + str.from_f64(r.cost_usd, 4)
+    }
+    s
+}
+
 pub struct QueueInner {
     pub items: Vec[Completion],
     pub woken: bool,

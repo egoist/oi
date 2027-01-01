@@ -886,6 +886,81 @@ impl MsgBuilder {
         self.msgs.len() * 4 + self.block_tokens
     }
 
+    /// Non-destructively serializes the current messages with a trailing user `question` block
+    /// appended (identical to `build_messages_asking`, without mutating `self` or re-parsing `path`).
+    pub fn snapshot_asking(self, question: str) -> str {
+        if self.pending.len() == 0 && self.additions.len() == 0 {
+            let qblk = text_block_json(question)
+            var sb = StringBuilder.with_capacity(self.msgs.len() * 256 + str.len(qblk) + 128)
+            sb.push_byte(91)
+            let n = self.msgs.len()
+            let merge_last = n > 0 && str.eq(self.msgs[n - 1].role, "user")
+            var i: i64 = 0
+            while i < n {
+                if i > 0 { sb.push_byte(44) }
+                let m = self.msgs[i]
+                if str.eq(m.role, "system") {
+                    sb.push_str("{\"role\":\"system\",\"_tool_additions\":[")
+                    var j: i64 = 0
+                    while j < m.tool_additions.len() {
+                        if j > 0 { sb.push_byte(44) }
+                        json_util.push_quoted(mut sb, m.tool_additions.get(j))
+                        j += 1
+                    }
+                    sb.push_str("]}")
+                } else {
+                    sb.push_str("{\"role\":")
+                    json_util.push_quoted(mut sb, m.role)
+                    sb.push_str(",\"content\":[")
+                    var j: i64 = 0
+                    while j < m.blocks.len() {
+                        if j > 0 { sb.push_byte(44) }
+                        sb.push_str(m.blocks.get(j))
+                        j += 1
+                    }
+                    if merge_last && i == n - 1 {
+                        if m.blocks.len() > 0 { sb.push_byte(44) }
+                        sb.push_str(qblk)
+                    }
+                    sb.push_byte(93)
+                    if str.len(m.src) > 0 {
+                        sb.push_str(",\"_src\":")
+                        json_util.push_quoted(mut sb, m.src)
+                    }
+                    sb.push_byte(125)
+                }
+                i += 1
+            }
+            if !merge_last {
+                if n > 0 { sb.push_byte(44) }
+                sb.push_str("{\"role\":\"user\",\"content\":[")
+                sb.push_str(qblk)
+                sb.push_str("]}")
+            }
+            sb.push_byte(93)
+            return sb.finish()
+        }
+        var cp = MsgBuilder {
+            msgs: Vec.with_capacity(self.msgs.len() + 3),
+            pending: util.clone_strvec(self.pending),
+            additions: util.clone_strvec(self.additions),
+            announced: util.clone_dict(self.announced),
+            block_tokens: self.block_tokens,
+        }
+        var i: i64 = 0
+        while i < self.msgs.len() {
+            cp.msgs.push(BuiltMsg {
+                role: util.str_clone(self.msgs[i].role),
+                blocks: util.clone_strvec(self.msgs[i].blocks),
+                src: util.str_clone(self.msgs[i].src),
+                tool_additions: util.clone_strvec(self.msgs[i].tool_additions),
+            })
+            i += 1
+        }
+        cp.ask(question)
+        cp.finish_json()
+    }
+
     /// Non-destructively serializes the current messages + pending/additions snapshot
     /// so the builder can keep advancing incrementally across steps!
     pub fn snapshot(self) -> BuiltContext {
@@ -979,7 +1054,7 @@ pub fn build_messages_asking(path: store.EventList, question: str) -> str {
     b.finish_json()
 }
 
-fn builder_for(path: store.EventList) -> MsgBuilder {
+pub fn builder_for(path: store.EventList) -> MsgBuilder {
     var b = MsgBuilder.new()
     let vis = visible(path)
     if !vis.has_compaction {

@@ -212,6 +212,7 @@ fn format_range(start1: i64, count: i64) -> str {
     str.from_i64(start1) + "," + str.from_i64(count)
 }
 
+@cold
 pub fn unified(old_text: str, new_text: str, opts: DiffOptions) -> UnifiedDiff {
     if str.eq(old_text, new_text) {
         return UnifiedDiff { text: "", added: 0, removed: 0, truncated: false }

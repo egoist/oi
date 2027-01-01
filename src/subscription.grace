@@ -162,6 +162,7 @@ pub fn jwt_claims_json(token: str) -> str {
     raw
 }
 
+@cold
 pub fn apply_tokens(k: i64, mut l: Login, resp_json: str, now_s: i64) -> str {
     let v = json.parse(resp_json)
     if !v.is_valid() || v.node_kind(0) != json_util.J_OBJECT { return "invalid token response" }
@@ -231,6 +232,7 @@ fn format_endpoint_err(label: str, r: transport.Fetched) -> str {
     label + ": HTTP " + str.from_i64(r.status)
 }
 
+@cold
 pub fn refresh_login(env: Dict, k: i64, mut l: Login, cancel: scope.CancelToken) -> str with fs.Read {
     if str.len(l.refresh_token) == 0 { return expired_msg(k) }
     let url = issuer_for(env, k) + kind_token_path(k)
@@ -253,6 +255,7 @@ pub fn refresh_login(env: Dict, k: i64, mut l: Login, cancel: scope.CancelToken)
 }
 
 /// File-locked shared refresh: prevents rotating refresh tokens from racing across threads or processes.
+@cold
 pub fn refresh_shared(env: Dict, k: i64, stale_token: str, cancel: scope.CancelToken) -> LoginResult with fs.Read + fs.Write {
     let cdir = util.cache_home(env)
     let _ = fs.mkdir_all(cdir)
@@ -321,6 +324,7 @@ pub fn load_models_into(mut cat: catalog.Catalog, env: Dict) with fs.Read {
     }
 }
 
+@cold
 pub fn fetch_models(env: Dict, cat: catalog.Catalog, k: i64, l: Login, cancel: scope.CancelToken) -> str with fs.Read + fs.Write {
     let pidx = cat.provider_index(kind_id(k))
     let base = if pidx >= 0 && str.len(cat.prov_urls.get(pidx)) > 0 { cat.prov_urls.get(pidx) } else { catalog.default_base_url(kind_id(k)) }
@@ -340,6 +344,7 @@ pub fn fetch_models(env: Dict, cat: catalog.Catalog, k: i64, l: Login, cancel: s
     ""
 }
 
+@cold
 pub fn models_doc(k: i64, raw_json: str) -> str {
     let d = json.parse(raw_json)
     if !d.is_valid() || d.node_kind(0) != json_util.J_OBJECT { return "" }
@@ -434,6 +439,7 @@ pub fn models_doc(k: i64, raw_json: str) -> str {
     "{" + json_util.quote(kind_id(k)) + ":{\"models\":{" + mb.finish() + "}}}"
 }
 
+@cold
 pub fn login_browser(env: Dict, cat: catalog.Catalog, k: i64, cancel: scope.CancelToken) -> LoginResult with fs.Read + fs.Write {
     var listener = TcpListener.bind("127.0.0.1", kind_redirect_port(k))
     if !listener.is_valid() {
@@ -496,6 +502,7 @@ fn store_token_resp(env: Dict, cat: catalog.Catalog, k: i64, resp_json: str, can
     LoginResult { ok: true, login: l, err: "" }
 }
 
+@cold
 pub fn login_device(env: Dict, cat: catalog.Catalog, k: i64, cancel: scope.CancelToken) -> LoginResult with fs.Read + fs.Write {
     let iss = issuer_for(env, k)
     if k == KIND_CODEX {
@@ -599,6 +606,7 @@ fn parse_int_like(d: json.JsonDoc, idx: i64, key: str, def: i64) -> i64 {
     def
 }
 
+@cold
 pub fn logout(env: Dict, k: i64, cancel: scope.CancelToken) -> bool with fs.Read + fs.Write {
     let l = load_login(env, k)
     if !l.valid { return false }
@@ -627,6 +635,7 @@ pub fn human_span(secs_in: i64) -> str {
     str.from_i64(s) + "s"
 }
 
+@cold
 pub fn usage_report(env: Dict, cat: catalog.Catalog, k: i64, raw: bool, cancel: scope.CancelToken) -> str with fs.Read + fs.Write {
     var l = load_login(env, k)
     if !l.valid { return "ERROR:" + not_signed_in_msg(k) }

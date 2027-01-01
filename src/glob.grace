@@ -421,8 +421,9 @@ impl IgnoreStack {
         let nrules = self.patterns.len()
         if nrules == 0 { return VERDICT_NONE }
         let opts = MatchOptions { case_insensitive: false, braces: false }
+        let plen = str.len(path)
         let slash = str.rfind(path, "/")
-        let base_name = if slash >= 0 { str.slice(path, slash + 1, str.len(path)) } else { path }
+        let base_off = if slash >= 0 { slash + 1 } else { 0 }
         var i = nrules - 1
         while i >= 0 {
             let fl = self.flags[i]
@@ -430,31 +431,44 @@ impl IgnoreStack {
             let base = self.bases.get(i)
             let blen = str.len(base)
             let anchored = (fl & 4) != 0
-            var subject = base_name
+            var subj_off = base_off
             if blen > 0 {
-                if str.len(path) > blen && str.byte_at(path, blen) == 47 && str.starts_with(path, base) {
-                    if anchored {
-                        subject = str.slice(path, blen + 1, str.len(path))
-                    }
+                if plen > blen && str.byte_at(path, blen) == 47 && str.starts_with(path, base) {
+                    if anchored { subj_off = blen + 1 }
                 } else {
                     i -= 1
                     continue
                 }
             } else if anchored {
-                subject = path
+                subj_off = 0
             }
-            if str.len(subject) == 0 { i -= 1; continue }
+            let slen = plen - subj_off
+            if slen <= 0 { i -= 1; continue }
             let rk = self.kinds[i]
-            let hit = if rk == IGN_LITERAL {
-                str.eq(subject, self.match_strs.get(i))
+            var hit = false
+            if rk == IGN_LITERAL {
+                let m = self.match_strs.get(i)
+                hit = slen == str.len(m) && str.ends_with(path, m)
             } else if rk == IGN_SUFFIX {
-                str.ends_with(subject, self.match_strs.get(i))
+                let m = self.match_strs.get(i)
+                hit = slen >= str.len(m) && str.ends_with(path, m)
             } else {
                 let pfx = self.prefixes.get(i)
-                if str.len(pfx) > 0 && !str.starts_with(subject, pfx) {
-                    false
-                } else {
-                    match_opts(self.patterns.get(i), subject, opts)
+                let pfx_len = str.len(pfx)
+                var pfx_ok = pfx_len == 0
+                if !pfx_ok && slen >= pfx_len {
+                    pfx_ok = true
+                    var pi: i64 = 0
+                    while pi < pfx_len {
+                        if str.byte_at(path, subj_off + pi) != str.byte_at(pfx, pi) {
+                            pfx_ok = false
+                            break
+                        }
+                        pi += 1
+                    }
+                }
+                if pfx_ok {
+                    hit = match_from(self.patterns.get(i), 0, path, subj_off, opts)
                 }
             }
             if hit {
@@ -585,9 +599,14 @@ fn walk_dir_rec_unsorted(
         i += 1
     }
     if has_gi {
-        let gi_path = util.path_join(abs_dir, ".gitignore")
+        let gi_path = abs_dir + "/.gitignore"
         ignores.push_file(repo_rel_dir, fs.read_text(gi_path))
     }
+
+    let abs_pfx = if str.len(abs_dir) == 0 { str.slice("", 0, 0) } else { abs_dir + "/" }
+    let rel_pfx = if str.len(rel_dir) == 0 { str.slice("", 0, 0) } else { rel_dir + "/" }
+    let same_rel = str.eq(rel_dir, repo_rel_dir)
+    let repo_pfx = if same_rel || str.len(repo_rel_dir) == 0 { str.slice("", 0, 0) } else { repo_rel_dir + "/" }
 
     i = 0
     while i < n {
@@ -598,7 +617,7 @@ fn walk_dir_rec_unsorted(
             i += 1
             continue
         }
-        let child_abs = if str.len(abs_dir) == 0 { name } else { abs_dir + "/" + name }
+        let child_abs = abs_pfx + name
         if dt == fs.ENTRY_OTHER {
             if fs.is_symlink(child_abs) { dt = fs.ENTRY_LINK }
             else if fs.is_dir(child_abs) { dt = fs.ENTRY_DIR }
@@ -609,18 +628,26 @@ fn walk_dir_rec_unsorted(
             }
         }
         let is_dir = dt == fs.ENTRY_DIR
-        let child_rel = if str.len(rel_dir) == 0 { name } else { rel_dir + "/" + name }
-        let child_repo_rel = if str.len(repo_rel_dir) == 0 { name } else { repo_rel_dir + "/" + name }
-        if ignores.is_ignored(child_repo_rel, is_dir) {
-            i += 1
-            continue
-        }
-        if is_dir {
-            walk_dir_rec_unsorted(child_abs, child_rel, child_repo_rel, suffix, mut ignores, mut rels, mut abss, mut kinds)
+        let child_rel = rel_pfx + name
+        if same_rel {
+            if ignores.is_ignored(child_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                walk_dir_rec_unsorted(child_abs, child_rel, child_rel, suffix, mut ignores, mut rels, mut abss, mut kinds)
+            } else {
+                rels.push(child_rel)
+                abss.push(child_abs)
+                kinds.push(dt)
+            }
         } else {
-            rels.push(child_rel)
-            abss.push(child_abs)
-            kinds.push(dt)
+            let child_repo_rel = repo_pfx + name
+            if ignores.is_ignored(child_repo_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                walk_dir_rec_unsorted(child_abs, child_rel, child_repo_rel, suffix, mut ignores, mut rels, mut abss, mut kinds)
+            } else {
+                rels.push(child_rel)
+                abss.push(child_abs)
+                kinds.push(dt)
+            }
         }
         i += 1
     }
@@ -649,9 +676,14 @@ fn walk_dir_rec(
         i += 1
     }
     if has_gi {
-        let gi_path = util.path_join(abs_dir, ".gitignore")
+        let gi_path = abs_dir + "/.gitignore"
         ignores.push_file(repo_rel_dir, fs.read_text(gi_path))
     }
+
+    let abs_pfx = if str.len(abs_dir) == 0 { str.slice("", 0, 0) } else { abs_dir + "/" }
+    let rel_pfx = if str.len(rel_dir) == 0 { str.slice("", 0, 0) } else { rel_dir + "/" }
+    let same_rel = str.eq(rel_dir, repo_rel_dir)
+    let repo_pfx = if same_rel || str.len(repo_rel_dir) == 0 { str.slice("", 0, 0) } else { repo_rel_dir + "/" }
 
     if !sorted {
         i = 0
@@ -659,25 +691,33 @@ fn walk_dir_rec(
             let name = entries.name(i)
             if str.eq(name, ".git") { i += 1; continue }
             var dt = entries.kind(i)
-            let child_abs = if str.len(abs_dir) == 0 { name } else { abs_dir + "/" + name }
+            let child_abs = abs_pfx + name
             if dt == fs.ENTRY_OTHER {
                 if fs.is_symlink(child_abs) { dt = fs.ENTRY_LINK }
                 else if fs.is_dir(child_abs) { dt = fs.ENTRY_DIR }
                 else { dt = fs.ENTRY_FILE }
             }
             let is_dir = dt == fs.ENTRY_DIR
-            let child_rel = if str.len(rel_dir) == 0 { name } else { rel_dir + "/" + name }
-            let child_repo_rel = if str.len(repo_rel_dir) == 0 { name } else { repo_rel_dir + "/" + name }
-            if ignores.is_ignored(child_repo_rel, is_dir) {
-                i += 1
-                continue
-            }
-            if is_dir {
-                walk_dir_rec(child_abs, child_rel, child_repo_rel, false, mut ignores, mut rels, mut abss, mut kinds)
+            let child_rel = rel_pfx + name
+            if same_rel {
+                if ignores.is_ignored(child_rel, is_dir) { i += 1; continue }
+                if is_dir {
+                    walk_dir_rec(child_abs, child_rel, child_rel, false, mut ignores, mut rels, mut abss, mut kinds)
+                } else {
+                    rels.push(child_rel)
+                    abss.push(child_abs)
+                    kinds.push(dt)
+                }
             } else {
-                rels.push(child_rel)
-                abss.push(child_abs)
-                kinds.push(dt)
+                let child_repo_rel = repo_pfx + name
+                if ignores.is_ignored(child_repo_rel, is_dir) { i += 1; continue }
+                if is_dir {
+                    walk_dir_rec(child_abs, child_rel, child_repo_rel, false, mut ignores, mut rels, mut abss, mut kinds)
+                } else {
+                    rels.push(child_rel)
+                    abss.push(child_abs)
+                    kinds.push(dt)
+                }
             }
             i += 1
         }
@@ -701,26 +741,33 @@ fn walk_dir_rec(
         let name = names.get(ei)
         if str.eq(name, ".git") { i += 1; continue }
         var dt = entries.kind(ei)
-        let child_abs = if str.len(abs_dir) == 0 { name } else { abs_dir + "/" + name }
+        let child_abs = abs_pfx + name
         if dt == fs.ENTRY_OTHER {
             if fs.is_symlink(child_abs) { dt = fs.ENTRY_LINK }
             else if fs.is_dir(child_abs) { dt = fs.ENTRY_DIR }
             else { dt = fs.ENTRY_FILE }
         }
         let is_dir = dt == fs.ENTRY_DIR
-        let child_rel = if str.len(rel_dir) == 0 { name } else { rel_dir + "/" + name }
-        let child_repo_rel = if str.len(repo_rel_dir) == 0 { name } else { repo_rel_dir + "/" + name }
-
-        if ignores.is_ignored(child_repo_rel, is_dir) {
-            i += 1
-            continue
-        }
-        if is_dir {
-            walk_dir_rec(child_abs, child_rel, child_repo_rel, sorted, mut ignores, mut rels, mut abss, mut kinds)
+        let child_rel = rel_pfx + name
+        if same_rel {
+            if ignores.is_ignored(child_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                walk_dir_rec(child_abs, child_rel, child_rel, sorted, mut ignores, mut rels, mut abss, mut kinds)
+            } else {
+                rels.push(child_rel)
+                abss.push(child_abs)
+                kinds.push(dt)
+            }
         } else {
-            rels.push(child_rel)
-            abss.push(child_abs)
-            kinds.push(dt)
+            let child_repo_rel = repo_pfx + name
+            if ignores.is_ignored(child_repo_rel, is_dir) { i += 1; continue }
+            if is_dir {
+                walk_dir_rec(child_abs, child_rel, child_repo_rel, sorted, mut ignores, mut rels, mut abss, mut kinds)
+            } else {
+                rels.push(child_rel)
+                abss.push(child_abs)
+                kinds.push(dt)
+            }
         }
         i += 1
     }

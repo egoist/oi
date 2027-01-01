@@ -328,6 +328,7 @@ fn normalize_headers_crlf(raw: str) -> str {
 }
 
 /// Performs an HTTP/HTTPS request without following redirects (caller checks SSRF on each hop).
+@cold
 pub fn fetch(
     env: Dict,
     method: str,
@@ -402,6 +403,7 @@ pub fn essence_ct(ct: str) -> str {
 }
 
 /// Opens a streaming HTTP/SSE request using `std.sse.request` with custom CA support.
+@cold
 pub fn open_sse_stream(
     env: Dict,
     method: str,

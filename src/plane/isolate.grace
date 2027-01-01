@@ -230,7 +230,12 @@ fn ensure_init() {
         active: false, settled: true, notify_on_drop: false,
         refs: 0, tag: 0, id: 0, iso_id: 0,
     })
-    // Allocate permanent 40-byte JSMallocFunctions struct in C heap.
+}
+
+@cold
+fn ensure_qjs_mf() {
+    if g_mf_ptr != 0 { return }
+    // Allocate permanent 40-byte JSMallocFunctions struct in C heap only when a JS isolate is created.
     let mf = js.JSMallocFunctions {
         js_calloc: heap_calloc,
         js_malloc: heap_malloc,
@@ -312,7 +317,7 @@ fn is_taken_tool(name: str) -> bool {
 
 /// Drains all queued host events emitted by JS callbacks since the last call.
 pub fn drain_events() -> Vec[HostEvent] {
-    ensure_init()
+    if !g_inited || g_events.len() == 0 { return Vec[HostEvent].new() }
     var out = Vec[HostEvent].new()
     var i: i64 = 0
     while i < g_events.len() {
@@ -336,7 +341,7 @@ pub fn drain_events() -> Vec[HostEvent] {
 
 /// Drains all settled `await_value` completions since the last call.
 pub fn drain_settlements() -> Vec[AwaitSettlement] {
-    ensure_init()
+    if !g_inited || g_settlements.len() == 0 { return Vec[AwaitSettlement].new() }
     var out = Vec[AwaitSettlement].new()
     var i: i64 = 0
     while i < g_settlements.len() {
@@ -385,8 +390,10 @@ extern "C" fn iso_interrupt(rt: i64, opaque: i64) -> i32 {
 // ---- Lifecycle -----------------------------------------------------------------
 
 /// Creates a bounded QuickJS isolate with host prelude installed.
+@cold
 pub fn create(kind: i64, owner: i64, name: str, mem_cap_mb: i64) -> CreateResult {
     ensure_init()
+    ensure_qjs_mf()
     if mem_cap_mb <= 0 {
         return CreateResult { iso_id: 0, err: "JS_NewRuntime2 failed (memory cap too small?)" }
     }
@@ -468,6 +475,7 @@ pub fn create(kind: i64, owner: i64, name: str, mem_cap_mb: i64) -> CreateResult
 }
 
 /// Frees all retained JSValues, context, and runtime; returns bytes still charged (0 = no leak).
+@cold
 pub fn destroy(iso_id: i64) -> i64 {
     if !valid_iso(iso_id) { return 0 }
     let ctx = g_isos[iso_id].ctx
@@ -576,6 +584,7 @@ fn end_slice(iso_id: i64) {
 
 // ---- Evaluation, conversion & errors -------------------------------------------
 
+@cold
 pub fn error_text(iso_id: i64, ctx: i64, e: js.JSValue) -> str {
     let sr = js.to_string(ctx, e)
     if !sr.ok {
@@ -602,6 +611,7 @@ pub fn error_text(iso_id: i64, ctx: i64, e: js.JSValue) -> str {
     msg
 }
 
+@cold
 pub fn take_exception(iso_id: i64) -> str {
     if !valid_iso(iso_id) { return "isolate not active" }
     let ctx = g_isos[iso_id].ctx
@@ -611,6 +621,7 @@ pub fn take_exception(iso_id: i64) -> str {
     txt
 }
 
+@cold
 pub fn stringify_val(iso_id: i64, ctx: i64, v: js.JSValue) -> str {
     if js.is_undefined(v) { return "" }
     let s = js.stringify_json(ctx, v)
@@ -640,6 +651,7 @@ fn parse_into(ctx: i64, text: str) -> js.JSValue {
 }
 
 /// Evaluates classic script synchronously; returns "" on success or exception text.
+@cold
 pub fn eval_script(iso_id: i64, src: str, filename: str) -> str {
     if !valid_iso(iso_id) { return "isolate not active" }
     let ctx = g_isos[iso_id].ctx
@@ -654,6 +666,7 @@ pub fn eval_script(iso_id: i64, src: str, filename: str) -> str {
 /// Evaluates a script and awaits its completion value (sync or Promise).
 /// Returns "" if awaiting/queued (settlement arrives in `drain_settlements()`),
 /// or an immediate synchronous error string if evaluation itself threw.
+@cold
 pub fn eval_and_await(
     iso_id: i64,
     src: str,
@@ -674,6 +687,7 @@ pub fn eval_and_await(
 
 /// Invokes registered function `fn_ref` with one JSON argument and awaits its result.
 /// Always settles asynchronously into `drain_settlements()` (even on throw).
+@cold
 pub fn invoke_fn(
     iso_id: i64,
     fn_ref: i64,
@@ -722,6 +736,7 @@ pub fn set_resolver_cancel(iso_id: i64, res_id: i64, cancel: scope.CancelToken) 
 }
 
 /// Settles a pending host Promise in `iso_id` created by `__host_call`.
+@cold
 pub fn resolve_promise(iso_id: i64, res_id: i64, ok: bool, text: str) {
     if !valid_iso(iso_id) { return }
     var found: i64 = -1
