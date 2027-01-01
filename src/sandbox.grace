@@ -129,6 +129,10 @@ test "sandbox describe and wrap" {
     var roots = StrVec.new(); roots.push("/tmp")
     var argv = StrVec.new(); argv.push("echo"); argv.push("hi")
     let w = wrap_argv("/bin/oi", config.SANDBOX_ON, util.capture_env(), roots, StrVec.new(), false, false, argv)
+    if !available() {
+        assert(w.len() == 2 && str.eq(w.get(0), "echo")) // no sandbox here, as on Windows: run as is
+        return
+    }
     assert(w.len() >= 8)
     assert(str.eq(w.get(0), "/bin/oi") && str.eq(w.get(1), "__sandbox"))
 }

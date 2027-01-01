@@ -32,6 +32,7 @@ const MAX_FILE_BYTES: i64 = 67108864 // 64 MiB
 pub struct SearchEnv {
     pub env: Dict,
     pub cwd: str,
+    pub real_cwd: str, // with symlinks resolved
     pub cancel: scope.CancelToken,
     pub perms: rules.RuleSet,
     pub tool: str,
@@ -79,12 +80,18 @@ fn is_ci_fs() -> bool {
     str.eq(os, "macos") || str.eq(os, "windows")
 }
 
+/// `abs` relative to the working directory, which may be named through a symlink (`/tmp` on macOS).
+fn shown_path(e: SearchEnv, abs: str) -> str {
+    if util.has_path_prefix(abs, e.cwd) { return util.rel_to_cwd(e.cwd, abs) }
+    util.rel_to_cwd(e.real_cwd, abs)
+}
+
 fn file_allowed_fast(e: SearchEnv, sm: gate.SensitiveMatcher, home: str, abs: str, real: str, kind: i64) -> bool with fs.Read {
     var target = real
     if kind == fs.ENTRY_LINK || (str.starts_with(abs, "/System/Volumes/") && str.eq(sys.os(), "macos")) {
         target = util.canonical_path(e.env, e.cwd, abs)
     }
-    if gate.is_sensitive_fast(sm, target) || (!str.eq(target, abs) && gate.is_sensitive_fast(sm, abs)) {
+    if gate.is_guarded(sm, target) || (!str.eq(target, abs) && gate.is_sensitive_fast(sm, abs)) {
         return false
     }
     if e.perms.len() > 0 {
@@ -226,7 +233,7 @@ pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         let abs = walked.abss.get(i)
         let real = if via_link { util.path_join(real_start, rel) } else { abs }
         if !file_allowed_fast(e, sm, home, abs, real, walked.kinds[i]) { skipped += 1; i += 1; continue }
-        matched_paths.push(if start_is_cwd { rel } else { util.rel_to_cwd(e.cwd, abs) })
+        matched_paths.push(if start_is_cwd { rel } else { shown_path(e, abs) })
         matched_abss.push(abs)
         i += 1
     }
@@ -1024,7 +1031,7 @@ fn stream_grep_dir(
                 if !file_allowed_fast(e, sm, home, child_abs, child_abs, dt) {
                     st.skipped += 1
                 } else {
-                    let shown = if root_is_cwd { child_rel } else { util.rel_to_cwd(e.cwd, child_abs) }
+                    let shown = if root_is_cwd { child_rel } else { shown_path(e, child_abs) }
                     if visited[0] <= CONTENT_SEQ_WARMUP {
                         st.search_file(re_whole, re_line, has_dollar, child_abs, shown)
                     } else {
@@ -1123,7 +1130,7 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
     let sm = gate.new_sensitive_matcher(e.env)
     let home = sm.home
     if !fs.is_dir(target) {
-        st.search_file(re_whole, re_line, has_dollar, target, util.rel_to_cwd(e.cwd, target))
+        st.search_file(re_whole, re_line, has_dollar, target, shown_path(e, target))
     } else if mode != MODE_FILES {
         // Streaming ordered-batch parallel walk: stops traversing as soon as head_limit is reached!
         var ir = glob.init_ignores(target)
@@ -1153,7 +1160,7 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
             let abs = walked.abss.get(i)
             if !file_allowed_fast(e, sm, home, abs, abs, walked.kinds[i]) { st.skipped += 1; i += 1; continue }
             filt_abss.push(abs)
-            filt_showns.push(if target_is_cwd { rel } else { util.rel_to_cwd(e.cwd, abs) })
+            filt_showns.push(if target_is_cwd { rel } else { shown_path(e, abs) })
             i += 1
         }
         if filt_abss.len() >= 24 {
@@ -1240,14 +1247,14 @@ test "search glob and grep tools" {
 
     let pool = scope.ScopePool.new()
     let cancel = scope.CancelToken.new(pool.kernel_cancel.clone())
-    let e = SearchEnv { env: Dict.new(), cwd: tmp, cancel: cancel, perms: rules.RuleSet.new(), tool: "glob" }
+    let e = SearchEnv { env: Dict.new(), cwd: tmp, real_cwd: util.canonical_path(Dict.new(), "/", tmp), cancel: cancel, perms: rules.RuleSet.new(), tool: "glob" }
 
     let g = glob_tool(e, "{\"pattern\":\"**/*.zig\"}")
     assert(str.find(g.content, "src/a.zig") >= 0 && str.find(g.content, "src/sub/b.zig") >= 0 && str.find(g.content, "ignored") < 0)
     let g2 = glob_tool(e, "{\"pattern\":\"src/*.zig\"}")
     assert(str.eq(g2.content, "src/a.zig\n"))
 
-    let e2 = SearchEnv { env: Dict.new(), cwd: tmp, cancel: e.cancel.clone_token(), perms: rules.RuleSet.new(), tool: "grep" }
+    let e2 = SearchEnv { env: Dict.new(), cwd: tmp, real_cwd: util.canonical_path(Dict.new(), "/", tmp), cancel: e.cancel.clone_token(), perms: rules.RuleSet.new(), tool: "grep" }
     let files = grep_tool(e2, "{\"pattern\":\"fn foo\"}")
     assert(str.find(files.content, "src/a.zig") >= 0 && str.find(files.content, "src/sub/b.zig") >= 0)
     assert(str.find(files.content, "bin.dat") < 0 && str.find(files.content, "ignored") < 0)

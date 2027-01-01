@@ -13,6 +13,7 @@ use std.thread
 use std.regex_pure
 use std.collections.{Dict}
 use util
+use platform
 use json_util
 use tools
 
@@ -312,13 +313,19 @@ fn append_buf(state: Shared[Mutex[ShellState]], chunk: Bytes) {
 test "shells start read output and kill" {
     var reg = ShellRegistry.new()
     defer { reg.shutdown() }
-    var argv = StrVec.new()
-    argv.push("/bin/sh"); argv.push("-c"); argv.push("echo hello-bg; sleep 5")
-    let st = reg.start("s_1", "echo hello-bg; sleep 5", argv, "/tmp", util.capture_env())
+    let env = util.capture_env()
+    let argv = platform.shell_argv(env, "echo hello-bg; sleep 5")
+    let st = reg.start("s_1", "echo hello-bg; sleep 5", argv, sys.temp_dir(), env)
     assert(!st.is_error && str.find(st.content, "sh_1") >= 0)
-    thread.sleep_ns(150_000_000)
-    let out = reg.output("s_1", "{\"id\":\"sh_1\"}")
-    assert(!out.is_error && str.find(out.content, "hello-bg") >= 0)
+    // PowerShell takes a while to start
+    var seen = false
+    for _ in 0..100 {
+        let out = reg.output("s_1", "{\"id\":\"sh_1\"}")
+        assert(!out.is_error)
+        if str.find(out.content, "hello-bg") >= 0 { seen = true; break }
+        thread.sleep_ns(50_000_000)
+    }
+    assert(seen)
     let k = reg.kill("s_1", "{\"id\":\"sh_1\"}")
     assert(!k.is_error && str.find(k.content, "Stopping sh_1") >= 0)
 }

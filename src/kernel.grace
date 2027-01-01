@@ -3520,7 +3520,7 @@ impl Kernel {
         }
         if (str.eq(name, "grep") || str.eq(name, "glob")) && !self.async_asker && self.running_turns() <= 1 && self.active_children_count() == 0 {
             let search_perms = self.cfg.permissions.search_limits(self.env, cwd)
-            let se = search.SearchEnv { env: self.env, cwd: cwd, cancel: self.scopes.scopes[sc].cancel.clone_token(), perms: search_perms, tool: name }
+            let se = search.SearchEnv { env: self.env, cwd: cwd, real_cwd: util.canonical_path(self.env, "/", cwd), cancel: self.scopes.scopes[sc].cancel.clone_token(), perms: search_perms, tool: name }
             let out = if str.eq(name, "grep") { search.grep_tool(se, inp) } else { search.glob_tool(se, inp) }
             self.dispatch_finish_output(pid, out)
             tools.release_output(out)
@@ -5412,11 +5412,11 @@ fn run_core_tool_worker(
     if str.eq(name, "write") { return tools.write_tool(te, input_json) }
     if str.eq(name, "edit") { return tools.edit_tool(te, input_json) }
     if str.eq(name, "grep") {
-        let se = search.SearchEnv { env: te.env, cwd: te.cwd, cancel: cancel, perms: search_perms, tool: "grep" }
+        let se = search.SearchEnv { env: te.env, cwd: te.cwd, real_cwd: util.canonical_path(te.env, "/", te.cwd), cancel: cancel, perms: search_perms, tool: "grep" }
         return search.grep_tool(se, input_json)
     }
     if str.eq(name, "glob") {
-        let se = search.SearchEnv { env: te.env, cwd: te.cwd, cancel: cancel, perms: search_perms, tool: "glob" }
+        let se = search.SearchEnv { env: te.env, cwd: te.cwd, real_cwd: util.canonical_path(te.env, "/", te.cwd), cancel: cancel, perms: search_perms, tool: "glob" }
         return search.glob_tool(se, input_json)
     }
     if str.eq(name, "web_fetch") {

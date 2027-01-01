@@ -549,7 +549,8 @@ test "skills load exclude and doctor diagnostics" {
     let _ = fs.mkdir_all(tmp + "/proj/.oi/skills/empty-dir")
     let _ = fs.write_text(tmp + "/home/.agents/skills/shared-user/SKILL.md", "---\nname: shared-user\ndescription: shared skill\n---\nbody\n")
     let _ = fs.write_text(tmp + "/proj/.oi/skills/good/SKILL.md", "---\nname: good\ndescription: valid skill\n---\nhello\n")
-    let _ = fs.symlink("/nonexistent/target", tmp + "/home/.agents/skills/dead-link")
+    // Windows allows links only to some accounts
+    let linked = fs.symlink("/nonexistent/target", tmp + "/home/.agents/skills/dead-link")
 
     var env = Dict.new()
     env.set("HOME", tmp + "/home")
@@ -560,9 +561,9 @@ test "skills load exclude and doctor diagnostics" {
     reg.load(env, cfg)
     assert(reg.list.len() == 2)
     assert(reg.find_idx("good") >= 0 && reg.find_idx("shared-user") >= 0)
-    assert(reg.issues.len() == 2)
+    assert(reg.issues.len() == (if linked { 2 } else { 1 }))
     let doc = reg.doctor_report(tmp + "/proj", tmp + "/home", true)
-    assert(str.find(doc, "2 loaded, 2 issue(s)") >= 0)
-    assert(str.find(doc, "broken symlink -> /nonexistent/target") >= 0)
+    assert(str.find(doc, if linked { "2 loaded, 2 issue(s)" } else { "2 loaded, 1 issue(s)" }) >= 0)
+    assert(!linked || str.find(doc, "broken symlink -> /nonexistent/target") >= 0)
     assert(str.find(doc, "missing SKILL.md") >= 0)
 }

@@ -464,7 +464,7 @@ pub fn rel_to_cwd(cwd: str, abs: str) -> str {
 /// Absolute, cleaned path exactly as written: `~` expanded, symlinks left alone.
 pub fn lexical_path(env: Dict, cwd: str, p_in: str) -> str {
     var p = if str.len(p_in) == 0 { "." } else { p_in }
-    if str.starts_with(p, "~/") {
+    if str.starts_with(p, "~/") || (str.starts_with(p, "~\\") && str.eq(sys.os(), "windows")) {
         p = path_join(home_dir(env), str.slice(p, 2, str.len(p)))
     } else if str.eq(p, "~") {
         p = home_dir(env)
@@ -485,6 +485,44 @@ fn everyday_path(p: str) -> str with fs.Read {
         dir = dirname(dir)
     }
     str_clone(p) // only exists below the mount
+}
+
+/// Windows reaches its own files through network names too: `\\localhost\C$\Users` is `C:\Users`, and
+/// any share, host name or address of this machine does the same. Finds the local name by comparing
+/// the directories above `p` with those above the home and working directories.
+fn local_name(env: Dict, cwd: str, p: str) -> str with fs.Read {
+    if !str.eq(sys.os(), "windows") || !str.starts_with(p, "\\\\") { return str_clone(p) }
+    var names = StrVec.new()
+    var ids = StrVec.new()
+    push_ancestors(mut names, mut ids, fs.realpath(home_dir(env)))
+    push_ancestors(mut names, mut ids, fs.realpath(cwd))
+    var end = str.len(p)
+    while end > 2 {
+        let id = fs.file_id(str.slice(p, 0, end))
+        var i: i64 = 0
+        while i < ids.len() && str.len(id) > 0 {
+            if str.eq(ids.get(i), id) {
+                if end >= str.len(p) { return names.get(i) }
+                return path_join(names.get(i), str.slice(p, end + 1, str.len(p)))
+            }
+            i += 1
+        }
+        end -= 1
+        while end > 2 && !is_sep(str.byte_at(p, end)) { end -= 1 }
+    }
+    str_clone(p)
+}
+
+fn push_ancestors(mut names: StrVec, mut ids: StrVec, p: str) with fs.Read {
+    if str.starts_with(p, "\\\\") { return }
+    var dir = str_clone(p)
+    while str.len(dir) > 0 {
+        let id = fs.file_id(dir)
+        if str.len(id) > 0 { names.push(dir); ids.push(id) }
+        let up = dirname(dir)
+        if str.len(up) >= str.len(dir) || str.eq(up, ".") { return }
+        dir = up
+    }
 }
 
 /// macOS and Windows find `~/.SSH` and `~/.ssh` alike, and Windows accepts both slashes.
@@ -526,7 +564,7 @@ pub fn canonical_path(env: Dict, cwd: str, p_in: str) -> str with fs.Read {
     while true {
         let found = fs.realpath(head)
         if str.len(found) > 0 {
-            let resolved = everyday_path(found)
+            let resolved = local_name(env, cwd, everyday_path(found))
             if str.len(tail) == 0 { return resolved }
             return path_join(resolved, tail)
         }

@@ -93,6 +93,8 @@ pub struct SensitiveMatcher {
     pub home_dirs: StrVec,
     /// Credential directories and files that a symlink puts outside the usual places.
     pub links: StrVec,
+    /// `fs.file_id` of guarded files that have another name somewhere: a hard link. Almost always empty.
+    pub twins: StrVec,
 }
 
 fn is_beneath_any(dirs: StrVec, p: str) -> bool {
@@ -140,7 +142,37 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
             j += 1
         }
     }
-    SensitiveMatcher { sfs: sfs, home: util.str_clone(home), homes: homes, home_dirs: hdirs, links: links }
+    var twins = StrVec.new()
+    var left: i64 = 2000
+    si = 0
+    while si < stores.len() { push_twins(mut twins, mut left, stores.get(si), 0); si += 1 }
+    if str.len(home) > 0 {
+        let dirs = sensitive_dirs()
+        si = 0
+        while si < dirs.len() { push_twins(mut twins, mut left, util.canonical_path(env, "/", util.path_join(home, dirs.get(si))), 0); si += 1 }
+    }
+    si = 0
+    while si < links.len() && !util.folds_paths() { push_twins(mut twins, mut left, links.get(si), 0); si += 1 }
+    SensitiveMatcher { sfs: sfs, home: util.str_clone(home), homes: homes, home_dirs: hdirs, links: links, twins: twins }
+}
+
+/// Collects the files at or below `p` that have a second hard link. `left` bounds the work.
+fn push_twins(mut twins: StrVec, mut left: i64, p: str, depth: i64) with fs.Read {
+    if left <= 0 { return }
+    left -= 1
+    if !fs.is_dir(p) {
+        if fs.link_count(p) > 1 { push_unique(mut twins, fs.file_id(p)) }
+        return
+    }
+    if depth > 4 { return }
+    let entries = fs.read_dir_entries(p)
+    var i: i64 = 0
+    while i < entries.len() { push_twins(mut twins, mut left, util.path_join(p, entries.name(i)), depth + 1); i += 1 }
+}
+
+/// `is_sensitive_fast`, and whether the file at `abs` is a guarded one under another name.
+pub fn is_guarded(m: SensitiveMatcher, abs: str) -> bool with fs.Read {
+    is_sensitive_fast(m, abs) || (m.twins.len() > 0 && util.strvec_contains(m.twins, fs.file_id(abs)))
 }
 
 fn push_link(mut links: StrVec, homes: StrVec, hdirs: StrVec, target: str) {
@@ -193,8 +225,11 @@ pub fn is_sensitive_fast(m: SensitiveMatcher, abs_in: str) -> bool {
 /// Paths that are never readable or writable by tools, even in yolo mode.
 /// Check a requested path both as written and resolved.
 pub fn is_sensitive(env: Dict, abs: str) -> bool with fs.Read {
-    is_sensitive_fast(new_sensitive_matcher(env), abs)
+    is_guarded(new_sensitive_matcher(env), abs)
 }
+
+/// A file with a second hard link may be something else as well, such as `~/.bashrc`.
+fn has_twin(abs: str) -> bool with fs.Read { fs.link_count(abs) > 1 && !fs.is_dir(abs) }
 
 /// Files whose contents change what oi, git, or the shell will run.
 pub fn is_protected(env: Dict, abs_in: str) -> bool with fs.Read {
@@ -401,7 +436,7 @@ pub fn check(
         let abs = util.canonical_path(env, cwd, p)
         let lex = util.lexical_path(env, cwd, p)
         let sm = new_sensitive_matcher(env)
-        if is_sensitive_fast(sm, abs) || is_sensitive_fast(sm, lex) {
+        if is_guarded(sm, abs) || is_sensitive_fast(sm, lex) {
             return verdict(DEC_DENY, "reading " + abs + " is blocked by policy (credential store)", "", StrVec.new())
         }
         let summary = name + " " + util.rel_to_cwd(cwd, abs)
@@ -413,7 +448,7 @@ pub fn check(
         let lex = util.lexical_path(env, cwd, p)
         if mode == config.MODE_READ_ONLY { return verdict(DEC_DENY, ro_reason, "", StrVec.new()) }
         let sm = new_sensitive_matcher(env)
-        if is_sensitive_fast(sm, abs) || is_sensitive_fast(sm, lex) {
+        if is_guarded(sm, abs) || is_sensitive_fast(sm, lex) {
             return verdict(DEC_DENY, "writing " + abs + " is blocked by policy", "", StrVec.new())
         }
         let summary = name + " " + util.rel_to_cwd(cwd, abs)
@@ -425,7 +460,7 @@ pub fn check(
             }
             return by_path_rules(cfg, env, call, lex, by_mode(mode), summary, false)
         }
-        let def = if mode == config.MODE_AUTO && !is_protected(env, abs) && !is_protected(env, lex) { DEC_ALLOW } else { by_mode(mode) }
+        let def = if mode == config.MODE_AUTO && !is_protected(env, abs) && !is_protected(env, lex) && !has_twin(abs) { DEC_ALLOW } else { by_mode(mode) }
         return by_path_rules(cfg, env, call, lex, def, summary, false)
     }
     if class == CLASS_SHELL {
@@ -550,6 +585,12 @@ test "gate guards both the written and the resolved path" {
         assert(covers_guarded(env, base + "/real"))
         assert(covers_guarded(env, base + "/real/dots"))
         assert(!covers_guarded(env, base + "/real/work"))
+        let _ = fs.write_text(base + "/real/dots/ssh/key", "k")
+        let _ = fs.write_text(base + "/real/other", "k")
+        if sys.exec_capture(str.split("ln " + base + "/real/dots/ssh/key " + base + "/real/innocent", " ")) == 0 {
+            assert(is_sensitive(env, base + "/real/innocent"))
+            assert(!is_sensitive(env, base + "/real/other"))
+        }
         if util.folds_paths() {
             assert(is_sensitive(env, base + "/real/.SSH/id"))
             assert(is_sensitive(env, base + "/real/.\u{17F}\u{DF}h/new") == false)

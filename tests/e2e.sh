@@ -631,6 +631,11 @@ hidden "deny rule on a symlink, by the name it leads to" linked read "{\"path\":
 unwritten "write to ~/.ssh, HOME is a symlink" home write '{"path":"~/.ssh/new","content":"x"}' real/.ssh/new
 unwritten "write to ~/.ssh, ~/.ssh is a symlink" linked write '{"path":"~/.ssh/new","content":"x"}' dots/ssh/new
 unwritten "bash write_paths on ~/.ssh, HOME is a symlink" home bash '{"command":"echo x > ~/.ssh/new","write_paths":["~/.ssh"]}' real/.ssh/new
+ln "$L/real/.ssh/cfg" "$L/w/twin"
+hidden "a hard link to a credential file" home read '{"path":"twin"}'
+hidden "grep over a hard link to a credential file" home grep '{"pattern":"SEKRI","output_mode":"content"}'
+out=$(linked_call home write '{"path":"twin","content":"x"}'); check "write to a hard link of a credential file" 'grep -q SEKRIT "$L/real/.ssh/cfg" && grep -q "blocked by policy" <<<"$out"' "$out"
+rm -f "$L/w/twin"
 linked_call loop write '{"path":"~/work/a","content":"x"}' > /dev/null
 check "a credential directory linked to HOME does not lock HOME" '[ -s "$L/loop/work/a" ]'
 echo '{"permission_mode":"ask","permissions":{"allow":["edit(~/Downloads/**)","edit(build/**)"]}}' > "$L/real/.config/oi/config.json"

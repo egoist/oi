@@ -207,7 +207,8 @@ fn safe_target(env: Dict, roots: StrVec, path: str) -> str with fs.Read {
     if str.len(par_dir) == 0 { return "" }
     let parent = util.canonical_path(env, "/", par_dir)
     let via_parent = util.path_join(parent, util.basename(clean))
-    if !str.eq(canon, via_parent) { return "" }
+    // Windows mixes both slashes
+    if !str.eq(util.fold_path(canon), util.fold_path(via_parent)) { return "" }
     if gate.is_sensitive(env, canon) || gate.is_sensitive(env, clean) { return "" }
     var i: i64 = 0
     while i < roots.len() {
