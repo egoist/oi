@@ -328,6 +328,24 @@ assert [x["role"] for x in m]==["user","assistant","user"], m
 assert [b["type"] for b in m[2]["content"]]==["tool_result","text"]
 EOF
 
+section "M1 · another program has the session database open"
+# An oi from before 0.2.0, or any SQLite viewer, holds a shared lock for as long as it is open
+mock lk <<'EOF'
+{"text":"Saved."}
+EOF
+cat > "$T/hold.py" <<'EOF'
+import sqlite3, subprocess, sys
+db = sqlite3.connect(sys.argv[1])
+count = lambda: db.execute("select count(*) from sessions").fetchone()[0]
+before = count()
+out = subprocess.run(sys.argv[2:], capture_output=True, text=True, timeout=30)
+assert "Saved." in out.stdout and "database busy" not in out.stderr, out.stdout + out.stderr
+assert count() == before + 1, "the open connection does not see the new session"
+assert db.execute("pragma integrity_check").fetchone()[0] == "ok"
+EOF
+out=$(cd "$W" && OI_MOCK_SCRIPT="$T/lk.jsonl" python3 "$T/hold.py" "$OI_DB" "$OI" -p hello 2>&1); rc=$?
+check "a message is sent and saved while it stays open" '[ $rc -eq 0 ]' "$out"
+
 section "M1 · checkpoints"
 sid=$(cd "$W" && "$OI" sessions | awk 'NR==1{print $1}')
 (cd "$W" && "$OI" checkpoint export "$sid" "$T/cp.json" 2>/dev/null)
