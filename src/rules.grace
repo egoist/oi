@@ -401,6 +401,8 @@ fn rule_applies(eff: i64, rtool: str, has_spec: bool, spec: str, call: RuleCall)
             if str.starts_with(pat, "./") { pat = str.slice(pat, 2, str.len(pat)) }
             pat = util.trim_end_chars(call.cwd, "/") + "/" + pat
         }
+        // A limit holds for every spelling the disk accepts, also before the file exists
+        if eff != EFF_ALLOW && util.folds_paths() { return glob.glob_match(util.fold_path(pat), util.fold_path(call.subject)) }
         return glob.glob_match(pat, call.subject)
     }
     if call.kind == CALL_URL {

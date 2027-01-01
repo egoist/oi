@@ -2,6 +2,7 @@
 
 use __atomic
 use __mem
+use std.rt_alloc.{grace_free}
 use std.str
 use std.time
 use std.crypto
@@ -81,6 +82,21 @@ pub fn is_continuation(b: i64) -> bool {
 
 pub fn str_clone(s: str) -> str {
     str.slice(s, 0, str.len(s))
+}
+
+/// Frees the text of `s`. Grace never frees a string kept in a struct field or returned on
+/// one of several paths, so the large ones (a whole conversation per step) are released by
+/// hand. Nothing else may still hold `s`, and it must not be a local that Grace frees itself
+/// (one set from a call that always returns a new string): a second free traps on the first
+/// run. Literals are left alone.
+pub fn release(s: str) {
+    let p = __mem.ptr_of(s)
+    if p == 0 { return }
+    // Every heap block starts with "GRACESLB", "GRACEMED" or "GRACEMMP"
+    let kind = __mem.load_i64(p, -16)
+    if kind == 0x4752414345534C42 || kind == 0x47524143454D4544 || kind == 0x47524143454D4D50 || kind == 0x4752414345465245 {
+        grace_free(p)
+    }
 }
 
 /// Cuts `s` to at most `max_bytes` without splitting a UTF-8 sequence.
@@ -457,12 +473,48 @@ pub fn lexical_path(env: Dict, cwd: str, p_in: str) -> str {
 }
 
 /// The everyday name of a resolved path. macOS mounts `/Users`, `/private` and others a second
-/// time under `/System/Volumes/Data`, and `realpath` keeps whichever name it was given.
+/// time under `/System/Volumes/Data`, and `realpath` keeps whichever name it was given, even
+/// for a file that does not exist yet.
 fn everyday_path(p: str) -> str with fs.Read {
     let data = "/System/Volumes/Data/"
     if !str.eq(sys.os(), "macos") || !starts_with_ignore_ascii_case(p, data) { return str_clone(p) }
     let short = str.slice(p, str.len(data) - 1, str.len(p))
-    if fs.exists(short) { short } else { str_clone(p) }
+    var dir = str_clone(short)
+    while str.len(dir) > 1 {
+        if fs.exists(dir) { return short }
+        dir = dirname(dir)
+    }
+    str_clone(p) // only exists below the mount
+}
+
+/// macOS and Windows find `~/.SSH` and `~/.ssh` alike, and Windows accepts both slashes.
+pub fn folds_paths() -> bool {
+    let os = sys.os()
+    str.eq(os, "macos") || str.eq(os, "windows")
+}
+
+pub fn fold_path(p: str) -> str {
+    if !folds_paths() { return str_clone(p) }
+    var out = str.to_lower(if str.eq(sys.os(), "windows") { str.replace_all(p, "\\", "/") } else { p })
+    if has_non_ascii(out) {
+        // The other characters that a case-insensitive disk treats as these letters
+        let from = str.split("\u{17F} \u{212A} \u{DF} \u{1E9E} \u{FB00} \u{FB01} \u{FB02} \u{FB03} \u{FB04} \u{FB05} \u{FB06}", " ")
+        let to = str.split("s k ss ss ff fi fl ffi ffl st st", " ")
+        var i: i64 = 0
+        while i < from.len() { out = str.replace_all(out, from.get(i), to.get(i)); i += 1 }
+    }
+    // See `everyday_path`; a search below /System meets files under this name
+    if str.starts_with(out, "/system/volumes/data/") && str.eq(sys.os(), "macos") { return str.slice(out, 20, str.len(out)) }
+    out
+}
+
+fn has_non_ascii(s: str) -> bool {
+    var i: i64 = 0
+    while i < str.len(s) {
+        if (str.byte_at(s, i) & 255) >= 128 { return true }
+        i += 1
+    }
+    false
 }
 
 /// Absolute, cleaned path with symlinks resolved for the longest existing prefix,

@@ -73,42 +73,12 @@ fn sensitive_dirs() -> StrVec {
     v
 }
 
-/// macOS and Windows find `~/.SSH` and `~/.ssh` alike, and Windows accepts both slashes.
-fn folds_paths() -> bool {
-    let os = sys.os()
-    str.eq(os, "macos") || str.eq(os, "windows")
-}
-
-fn fold_path(p: str) -> str {
-    if !folds_paths() { return util.str_clone(p) }
-    var out = str.to_lower(if str.eq(sys.os(), "windows") { str.replace_all(p, "\\", "/") } else { p })
-    if has_non_ascii(out) {
-        // The other characters that a case-insensitive disk treats as these letters
-        let from = str.split("\u{17F} \u{212A} \u{DF} \u{1E9E} \u{FB00} \u{FB01} \u{FB02} \u{FB03} \u{FB04} \u{FB05} \u{FB06}", " ")
-        let to = str.split("s k ss ss ff fi fl ffi ffl st st", " ")
-        var i: i64 = 0
-        while i < from.len() { out = str.replace_all(out, from.get(i), to.get(i)); i += 1 }
-    }
-    // See `util.everyday_path`; a search below /System meets files under this name
-    if str.starts_with(out, "/system/volumes/data/") && str.eq(sys.os(), "macos") { return str.slice(out, 20, str.len(out)) }
-    out
-}
-
-fn has_non_ascii(s: str) -> bool {
-    var i: i64 = 0
-    while i < str.len(s) {
-        if (str.byte_at(s, i) & 255) >= 128 { return true }
-        i += 1
-    }
-    false
-}
-
 /// Adds `p` and the place it leads to once symlinks are resolved. Tools work on resolved
 /// paths, so a guard on `~/.ssh` alone misses it when `~` or `~/.ssh` is a symlink.
 fn push_guard(mut out: StrVec, env: Dict, p: str) with fs.Read {
     if str.len(p) == 0 { return }
-    push_unique(mut out, fold_path(p))
-    if util.is_abs(p) { push_unique(mut out, fold_path(util.canonical_path(env, "/", p))) }
+    push_unique(mut out, util.fold_path(p))
+    if util.is_abs(p) { push_unique(mut out, util.fold_path(util.canonical_path(env, "/", p))) }
 }
 
 fn push_unique(mut out: StrVec, p: str) {
@@ -174,7 +144,7 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
 }
 
 fn push_link(mut links: StrVec, homes: StrVec, hdirs: StrVec, target: str) {
-    let t = fold_path(target)
+    let t = util.fold_path(target)
     if is_beneath_any(hdirs, t) || is_beneath_any(links, t) { return }
     // A link to the home directory or above it must not lock everything
     var i: i64 = 0
@@ -186,9 +156,10 @@ fn push_link(mut links: StrVec, homes: StrVec, hdirs: StrVec, target: str) {
 }
 
 pub fn is_sensitive_fast(m: SensitiveMatcher, abs_in: str) -> bool {
-    let abs = if folds_paths() { fold_path(abs_in) } else { abs_in }
-    // macOS opens any file by inode number here, which hides what it is
-    if util.has_path_prefix(abs, "/.vol") && str.eq(sys.os(), "macos") { return true }
+    let abs = if util.folds_paths() { util.fold_path(abs_in) } else { abs_in }
+    // macOS reaches any file through names here that hide what it is: /.vol/<inode>,
+    // /.nofollow/<path>, /.resolve/<n>/<path>. Nothing else of interest starts with "/."
+    if str.starts_with(abs, "/.") && str.eq(sys.os(), "macos") { return true }
     var i: i64 = 0
     while i < m.sfs.len() {
         if str.starts_with(abs, m.sfs.get(i)) { return true }
@@ -227,7 +198,7 @@ pub fn is_sensitive(env: Dict, abs: str) -> bool with fs.Read {
 
 /// Files whose contents change what oi, git, or the shell will run.
 pub fn is_protected(env: Dict, abs_in: str) -> bool with fs.Read {
-    let abs = fold_path(abs_in)
+    let abs = util.fold_path(abs_in)
     let parts = str.split(abs, "/")
     var i: i64 = 0
     while i < parts.len() {
@@ -252,7 +223,7 @@ pub fn is_protected(env: Dict, abs_in: str) -> bool with fs.Read {
 pub fn covers_guarded(env: Dict, p_in: str) -> bool with fs.Read {
     let m = new_sensitive_matcher(env)
     if is_sensitive_fast(m, p_in) { return true }
-    let p = fold_path(p_in)
+    let p = util.fold_path(p_in)
     if str.eq(sys.os(), "macos") && util.has_path_prefix("/system/volumes/data", p) { return true }
     if any_beneath(m.sfs, p) || any_beneath(m.home_dirs, p) || any_beneath(m.links, p) { return true }
     if m.homes.len() == 0 { return false }
@@ -579,7 +550,7 @@ test "gate guards both the written and the resolved path" {
         assert(covers_guarded(env, base + "/real"))
         assert(covers_guarded(env, base + "/real/dots"))
         assert(!covers_guarded(env, base + "/real/work"))
-        if folds_paths() {
+        if util.folds_paths() {
             assert(is_sensitive(env, base + "/real/.SSH/id"))
             assert(is_sensitive(env, base + "/real/.\u{17F}\u{DF}h/new") == false)
             assert(is_sensitive(env, base + "/real/.\u{17F}\u{17F}h/new"))
@@ -590,6 +561,8 @@ test "gate guards both the written and the resolved path" {
             assert(is_sensitive(env, alias + "/.ssh/id"))
             assert(str.eq(util.canonical_path(env, "/", alias + "/.aws/new"), base + "/real/.aws/new"))
             assert(is_sensitive(env, "/.vol/16777220/2"))
+            assert(is_sensitive(env, "/.nofollow" + base + "/notes.txt"))
+            assert(covers_guarded(env, "/.resolve/1/"))
             assert(covers_guarded(env, "/System/Volumes/Data"))
         }
     }
