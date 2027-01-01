@@ -6,5 +6,5 @@ export const site = {
   // Social preview, 1200×630. Source: og/og.html; regenerate with `bun run og`.
   image: "https://oi.egoist.dev/og.png",
   repo: "https://github.com/egoist/oi",
-  version: "v0.1.22",
+  version: "v0.2.0",
 }
