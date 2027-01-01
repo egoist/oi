@@ -143,17 +143,22 @@ pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
         }
     }
     var twins = StrVec.new()
-    var left: i64 = 2000
     si = 0
-    while si < stores.len() { push_twins(mut twins, mut left, stores.get(si), 0); si += 1 }
+    while si < stores.len() { add_twins(mut twins, stores.get(si)); si += 1 }
     if str.len(home) > 0 {
         let dirs = sensitive_dirs()
         si = 0
-        while si < dirs.len() { push_twins(mut twins, mut left, util.canonical_path(env, "/", util.path_join(home, dirs.get(si))), 0); si += 1 }
+        while si < dirs.len() { add_twins(mut twins, util.canonical_path(env, "/", util.path_join(home, dirs.get(si)))); si += 1 }
     }
     si = 0
-    while si < links.len() && !util.folds_paths() { push_twins(mut twins, mut left, links.get(si), 0); si += 1 }
+    while si < links.len() && !util.folds_paths() { add_twins(mut twins, links.get(si)); si += 1 }
     SensitiveMatcher { sfs: sfs, home: util.str_clone(home), homes: homes, home_dirs: hdirs, links: links, twins: twins }
+}
+
+// Each guarded place has its own limit, so a large one does not leave the next unread
+fn add_twins(mut twins: StrVec, p: str) with fs.Read {
+    var left: i64 = 2000
+    push_twins(mut twins, mut left, p, 0)
 }
 
 /// Collects the files at or below `p` that have a second hard link. `left` bounds the work.
@@ -164,7 +169,7 @@ fn push_twins(mut twins: StrVec, mut left: i64, p: str, depth: i64) with fs.Read
         if fs.link_count(p) > 1 { push_unique(mut twins, fs.file_id(p)) }
         return
     }
-    if depth > 4 { return }
+    if depth > 16 { return }
     let entries = fs.read_dir_entries(p)
     var i: i64 = 0
     while i < entries.len() { push_twins(mut twins, mut left, util.path_join(p, entries.name(i)), depth + 1); i += 1 }
