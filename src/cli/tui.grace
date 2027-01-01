@@ -2601,6 +2601,7 @@ pub fn run(mut k: kernel.Kernel, mut s: repl.Session, opts: Options) -> i64 with
             var ui_i: i64 = 0
             while ui_i < upds.len() {
                 ui.handle_update(s, upds[ui_i])
+                engine_types.release_update(upds[ui_i])
                 ui_i += 1
             }
             if !ui.stream_dirty { need_frame = true }

@@ -138,10 +138,10 @@ impl ShellRegistry {
             kill_requested: kill_req,
             done: done,
         })
-        let _ = thread.spawn(|| {
+        thread.spawn(move || {
             reader_loop(mut child, st_bg, kr_bg, dn_bg)
             0
-        })
+        }).detach()
         tools.ok_out("Started background shell " + sid + ": " + util.first_line(command, 200) +
                      "\nRead its output with bash_output {\"id\":\"" + sid + "\"}; stop it with bash_kill.")
     }

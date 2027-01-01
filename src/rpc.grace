@@ -50,7 +50,7 @@ struct StdinInbox {
 }
 
 fn spawn_stdin_reader(take inbox: Shared[Mutex[StdinInbox]], take q: engine_types.CompletionQueue) {
-    let _ = thread.spawn(move || {
+    thread.spawn(move || {
         while true {
             let raw = sys.read_stdin_line()
             let at_eof = sys.stdin_eof()
@@ -68,7 +68,7 @@ fn spawn_stdin_reader(take inbox: Shared[Mutex[StdinInbox]], take q: engine_type
         guard.unlock()
         q.wake()
         0
-    })
+    }).detach()
 }
 
 // ---- Session & RPC State -------------------------------------------------------
@@ -1633,6 +1633,7 @@ pub fn serve(mut k: kernel.Kernel) -> i64 with fs.Read + fs.Write {
         var ui: i64 = 0
         while ui < upds.len() {
             handle_kernel_update(mut k, mut r, upds[ui])
+            engine_types.release_update(upds[ui])
             ui += 1
         }
         dismiss_cancelled_asks(mut k, mut r)

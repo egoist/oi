@@ -346,7 +346,7 @@ impl Session {
         let cancel_c = k.global_cancel()
         let slot = self.login_slot.clone()
         let q = k.queue.clone_handle()
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let fin = subscription.login_browser(env_c, cat_c, kind, cancel_c)
             var g = slot.get().lock()
             g.get_mut().done = true
@@ -356,7 +356,7 @@ impl Session {
             g.unlock()
             q.wake()
             0
-        })
+        }).detach()
         "Sign in to " + subscription.kind_name(kind) + " in the browser (" + subscription.kind_plans(kind) + " plan).\n"
     }
 

@@ -361,6 +361,16 @@ fn make_server(take spec: ServerSpec) -> Server {
     }
 }
 
+fn clone_headers(h: Vec[mcp_http.Header]) -> Vec[mcp_http.Header] {
+    var out: Vec[mcp_http.Header] = Vec.new()
+    var i: i64 = 0
+    while i < h.len() {
+        out.push(mcp_http.Header { name: util.str_clone(h[i].name), value: util.str_clone(h[i].value) })
+        i += 1
+    }
+    out
+}
+
 fn clone_dict(d: Dict) -> Dict {
     var out = Dict.new()
     let ks = d.keys()
@@ -1500,11 +1510,11 @@ impl Supervisor {
                 let conn_c = self.servers[i].conn.clone()
                 let stop_c = self.servers[i].sub_stop.clone()
                 let env_c = clone_dict(env)
-                let _ = thread.spawn(move || {
+                thread.spawn(move || {
                     var g = conn_c.get().lock()
                     stop_server_locked(spec_c, env_c, mut g.get_mut(), stop_c)
                     0
-                })
+                }).detach()
             }
             i += 1
         }
@@ -3055,7 +3065,7 @@ fn start_http_subscription(
     let pc = prompts_changed.clone()
     let sc = sub_stop.clone()
 
-    let _ = thread.spawn(move || {
+    thread.spawn(move || {
         var req = mcp_http.default_request(url)
         req.method = "POST"
         req.has_body = true
@@ -3063,7 +3073,7 @@ fn start_http_subscription(
         req.content_type = "application/json"
         req.accept = "application/json, text/event-stream"
         req.timeout_ms = 0
-        req.headers = take hdrs
+        req.headers = clone_headers(hdrs)
         var stream = mcp_http.open_stream_raw(env_c, req)
         if !stream.ok { return 0 }
         defer { stream.close() }
@@ -3078,7 +3088,7 @@ fn start_http_subscription(
             handle_notification(doc, 0, m, sub_id, tc, rc, pc)
         }
         0
-    })
+    }).detach()
 }
 
 // ---- Connection startup (stdio + HTTP dual-era negotiation) --------------------

@@ -367,14 +367,13 @@ pub fn fetch(
     if status <= 0 {
         return empty_fetched("ConnectionFailed")
     }
-    let raw_bytes = resp.body_bytes()
+    var final_bytes = resp.body_bytes()
     var truncated = false
-    var final_bytes = raw_bytes
-    if max_bytes > 0 && raw_bytes.len() > max_bytes {
+    if max_bytes > 0 && final_bytes.len() > max_bytes {
         truncated = true
         var cut = Bytes.with_capacity(max_bytes)
         var i: i64 = 0
-        while i < max_bytes { cut.push(raw_bytes[i]); i += 1 }
+        while i < max_bytes { cut.push(final_bytes[i]); i += 1 }
         final_bytes = cut
     }
     let ct_raw = resp.header("content-type")

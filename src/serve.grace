@@ -249,6 +249,12 @@ struct ServeHub {
     next_sub_id: i64,
 }
 
+fn take_cmds(mut h: ServeHub) -> Vec[PendingCmd] {
+    let out = take h.cmds
+    h.cmds = Vec.new()
+    out
+}
+
 struct ServeConfig {
     token: str,
     exposed: bool,
@@ -1594,21 +1600,21 @@ pub fn run(mut k: kernel.Kernel, opts: Options) -> i64 with fs.Read + fs.Write {
     let hub_acc = hub.clone()
     let q_acc = k.queue.clone_handle()
     let scfg_acc = clone_serve_cfg(scfg)
-    let _ = thread.spawn(move || {
+    thread.spawn(move || {
         while true {
             let sock = listener.accept()
             if !sock.is_valid() { continue }
             let h_c = hub_acc.clone()
             let q_c = q_acc.clone_handle()
             let c_c = clone_serve_cfg(scfg_acc)
-            let _ = thread.spawn(move || {
+            thread.spawn(move || {
                 var s = sock
                 handle_connection(mut s, h_c, q_c, c_c)
                 0
-            })
+            }).detach()
         }
         0
-    })
+    }).detach()
 
     var perms: Vec[PendingPerm] = Vec.new()
     var waiting: Vec[WaitingPrompt] = Vec.new()
@@ -1617,8 +1623,7 @@ pub fn run(mut k: kernel.Kernel, opts: Options) -> i64 with fs.Read + fs.Write {
         var batch: Vec[PendingCmd] = Vec.new()
         var hg = hub.get().lock()
         if hg.get().cmds.len() > 0 {
-            batch = take hg.get_mut().cmds
-            hg.get_mut().cmds = Vec.new()
+            batch = take_cmds(mut hg.get_mut())
         }
         hg.unlock()
 
@@ -1642,6 +1647,7 @@ pub fn run(mut k: kernel.Kernel, opts: Options) -> i64 with fs.Read + fs.Write {
         var ui: i64 = 0
         while ui < upds.len() {
             broadcast_update(hub, upds[ui])
+            engine_types.release_update(upds[ui])
             ui += 1
         }
         dismiss_asks(mut k, mut perms)

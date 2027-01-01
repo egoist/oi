@@ -1099,7 +1099,7 @@ extern "C" fn host_sync_cb(
         if str.len(err) > 0 { return js.throw_error(ctx, err) }
         g_events.push(HostEvent {
             kind: EV_REG_AGENT, iso_id: iso_id, res_id: 0, owner: owner,
-            num: 0, flag: false, str_a: pname, str_b: payload, str_c: "",
+            num: 0, flag: false, str_a: util.str_clone(pname), str_b: util.str_clone(payload), str_c: "",
         })
         return js.undefined_val()
     }
@@ -1120,7 +1120,7 @@ extern "C" fn host_sync_cb(
         if str.len(err) > 0 { return js.throw_error(ctx, err) }
         g_events.push(HostEvent {
             kind: EV_REG_COMMAND, iso_id: iso_id, res_id: 0, owner: owner,
-            num: 0, flag: false, str_a: pname, str_b: payload, str_c: "",
+            num: 0, flag: false, str_a: util.str_clone(pname), str_b: util.str_clone(payload), str_c: "",
         })
         return js.undefined_val()
     }
@@ -1270,7 +1270,7 @@ extern "C" fn host_call_cb(
         if !pp.ok { return js.JS_ThrowOutOfMemory(ctx) }
         g_events.push(HostEvent {
             kind: EV_HOST_FETCH, iso_id: iso_id, res_id: pp.res_id, owner: owner,
-            num: 0, flag: false, str_a: pname, str_b: payload, str_c: "",
+            num: 0, flag: false, str_a: util.str_clone(pname), str_b: util.str_clone(payload), str_c: "",
         })
         return pp.promise
     }
@@ -1286,7 +1286,7 @@ extern "C" fn host_call_cb(
         if !pp.ok { return js.JS_ThrowOutOfMemory(ctx) }
         g_events.push(HostEvent {
             kind: EV_HOST_LLM, iso_id: iso_id, res_id: pp.res_id, owner: owner,
-            num: 0, flag: false, str_a: pname, str_b: payload, str_c: "",
+            num: 0, flag: false, str_a: util.str_clone(pname), str_b: util.str_clone(payload), str_c: "",
         })
         return pp.promise
     }

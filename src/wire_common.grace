@@ -25,6 +25,12 @@ struct StreamSinkInner {
     items: Vec[StreamDelta],
 }
 
+fn take_deltas(mut s: StreamSinkInner) -> Vec[StreamDelta] {
+    let out = take s.items
+    s.items = Vec.new()
+    out
+}
+
 pub struct StreamSink {
     pub active: bool,
     pub turn_id: i64,
@@ -86,9 +92,7 @@ impl StreamSink {
     pub fn drain(self) -> Vec[StreamDelta] {
         var g = self.inner.get().lock()
         defer { g.unlock() }
-        let out = take g.get_mut().items
-        g.get_mut().items = Vec.new()
-        out
+        take_deltas(mut g.get_mut())
     }
 }
 
@@ -125,6 +129,15 @@ pub fn release_request(req: LlmRequest) {
     util.release(req.messages_json)
     util.release(req.system)
     util.release(req.tools_json)
+}
+
+/// Frees the text of a handled result.
+pub fn release_result(r: LlmResult) {
+    util.release(r.content_json)
+    util.release(r.stop_reason)
+    util.release(r.model)
+    util.release(r.id)
+    util.release(r.err)
 }
 
 pub struct LlmResult {

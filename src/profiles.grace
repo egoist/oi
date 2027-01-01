@@ -328,7 +328,7 @@ impl ProfileRegistry {
                 errs.push("agent profile " + path + ": " + r.err)
                 continue
             }
-            var p = r.profile
+            var p = clone_profile(r.profile)
             p.source = path
             self.put(take p)
         }

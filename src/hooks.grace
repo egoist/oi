@@ -285,7 +285,7 @@ pub fn run_shell_hook(
     // Write stdin on a helper thread so large payloads cannot deadlock if hook exits early
     let stdin_fd = child.stdin_fd
     let stdin_data = util.str_clone(payload_json)
-    var writer = thread.spawn(|| {
+    var writer = thread.spawn(move || {
         if str.len(stdin_data) > 0 {
             let _ = net.fd_write_all(stdin_fd, Bytes.from_str(stdin_data), 0, str.len(stdin_data))
         }

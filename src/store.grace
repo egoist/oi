@@ -155,6 +155,16 @@ const FULL_INIT_V4_SQL: str = "BEGIN;\n" +
     "PRAGMA user_version = 4;\n" +
     "COMMIT;"
 
+/// Frees the text of an event nobody reads any more.
+pub fn release_event(e: Event) {
+    util.release(e.id)
+    util.release(e.parent_id)
+    util.release(e.session_id)
+    util.release(e.kind)
+    util.release(e.plugin_id)
+    util.release(e.payload)
+}
+
 pub fn empty_event() -> Event {
     Event { found: false, id: "", parent_id: "", session_id: "", ts_ns: 0, kind: "", plugin_id: "", tokens_in: 0, tokens_out: 0, tainted: false, payload: "" }
 }
@@ -721,6 +731,8 @@ impl Store {
             }
             if self.is_disk { self.wrote_disk = true }
         } else {
+            util.release(self.tx_sid)
+            util.release(self.tx_head)
             self.tx_sid = util.str_clone(resolved_sid)
             self.tx_head = util.str_clone(eid)
         }
@@ -729,6 +741,14 @@ impl Store {
             kind: util.str_clone(kind), plugin_id: util.str_clone(plugin_id),
             tokens_in: tokens_in, tokens_out: tokens_out, tainted: tainted, payload: util.str_clone(payload),
         }
+    }
+
+    /// `append` for callers that need no more than whether it worked.
+    pub fn add(mut self, sid: str, kind: str, payload: str, plugin_id: str, tokens_in: i64, tokens_out: i64, tainted: bool) -> bool {
+        let ev = self.append(sid, kind, payload, plugin_id, tokens_in, tokens_out, tainted)
+        let found = ev.found
+        release_event(ev)
+        found
     }
 
     pub fn insert_raw(mut self, ev: Event) -> bool {

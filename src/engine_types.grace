@@ -58,6 +58,20 @@ pub struct Update {
     pub cost_usd: f64,
 }
 
+/// Frees the text of an update nobody reads any more; every holder has its own copy.
+pub fn release_update(u: Update) {
+    util.release(u.session_id)
+    util.release(u.text)
+    util.release(u.tool_id)
+    util.release(u.tool_name)
+    util.release(u.parent_session_id)
+    util.release(u.parent_tool_id)
+    util.release(u.agent)
+    util.release(u.root_session_id)
+    util.release(u.message_id)
+    util.release(u.raw)
+}
+
 pub fn empty_update(kind: i64) -> Update {
     Update {
         kind: kind, session_id: "", text: "", tool_id: "", tool_name: "", is_error: false,
@@ -232,9 +246,22 @@ pub fn make_comp(kind: i64, target_id: i64, ok: bool, text: str, from_job: bool)
     }
 }
 
+/// Frees the text of a completion that has been handled: handlers copy what they keep.
+pub fn release_comp(c: Completion) {
+    util.release(c.text)
+    util.release(c.extra)
+    wire_common.release_result(c.llm_res)
+}
+
 pub struct QueueInner {
     pub items: Vec[Completion],
     pub woken: bool,
+}
+
+fn take_items(mut q: QueueInner) -> Vec[Completion] {
+    let out = take q.items
+    q.items = Vec.new()
+    out
 }
 
 pub struct CompletionQueue {
@@ -275,8 +302,7 @@ impl CompletionQueue {
     pub fn drain(self) -> Vec[Completion] {
         var g = self.inner.get().lock()
         defer { g.unlock() }
-        let out = take g.get_mut().items
-        g.get_mut().items = Vec.new()
+        let out = take_items(mut g.get_mut())
         g.get_mut().woken = false
         out
     }

@@ -809,7 +809,7 @@ impl Kernel {
         let cancel_c = self.global_cancel()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let r = transport.fetch(env_c, "GET", catalog.CATALOG_URL, "", "", "Accept: application/json\n", 15000, 16 * 1024 * 1024, cancel_c)
             var ok = false
             if r.ok && r.status == 200 && str.len(r.body_str) > 2 {
@@ -820,7 +820,7 @@ impl Kernel {
             }
             q.push(take engine_types.make_comp(engine_types.COMP_CATALOG_DONE, 0, ok, "", true))
             0
-        })
+        }).detach()
     }
 
     pub fn set_model(mut self, ref_s: str) -> str with fs.Read {
@@ -1100,6 +1100,7 @@ impl Kernel {
                 var j: i64 = 0
                 while j < self.subs[i].items.len() {
                     out.push(clone_update(self.subs[i].items[j]))
+                    engine_types.release_update(self.subs[i].items[j])
                     j += 1
                 }
                 self.subs[i].items.clear()
@@ -1139,6 +1140,7 @@ impl Kernel {
             u.depth = s.depth
         }
         self.emit(u)
+        engine_types.release_update(u)
     }
 
     pub fn notice_for(mut self, scope_id: i64, msg: str) {
@@ -1360,6 +1362,7 @@ impl Kernel {
                     self.notice_for(sc, d.text)
                 }
             }
+            util.release(d.text)
             i += 1
         }
     }
@@ -1380,6 +1383,7 @@ impl Kernel {
                 var i: i64 = 0
                 while i < comps.len() {
                     self.handle_completion(comps[i])
+                    engine_types.release_comp(comps[i])
                     i += 1
                 }
             }
@@ -1614,7 +1618,7 @@ impl Kernel {
         let cancel = self.scopes.scopes[sc].cancel.clone_token()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let r = run_shell_hook_argv(argv, cwd, sid, env_base, ev, timeout_ms, tool_name, payload, cancel)
             var c = engine_types.make_comp(engine_types.COMP_BEFORE_TOOL, hid, true, r.stdout, true)
             c.extra = r.stderr
@@ -1622,7 +1626,7 @@ impl Kernel {
             c.n2 = if r.timed_out { 1 } else { 0 }
             q.push(take c)
             0
-        })
+        }).detach()
     }
 
     fn hook_shell_step_done(mut self, hid: i64, r: hooks.ShellHookResult) with fs.Read + fs.Write {
@@ -1885,7 +1889,7 @@ impl Kernel {
         let sid = self.scopes.scopes[self.turns[ti].scope_id].sid
         let text = "<hook-context source=\"" + source + "\">\n" + ctx + "\n</hook-context>"
         let payload = "{\"text\":" + json_util.quote(text) + ",\"source\":" + json_util.quote(source) + "}"
-        let _ = self.store.append(sid, "context", payload, "", 0, 0, false)
+        let _ = self.store.add(sid, "context", payload, "", 0, 0, false)
     }
 
     fn turn_session_started(mut self, tid: i64, ans: hooks.HookAnswer) with fs.Read + fs.Write {
@@ -1954,7 +1958,7 @@ impl Kernel {
             self.turn_finish(tid, "error", text)
             return
         }
-        let _ = self.store.append(self.scopes.scopes[sc].sid, "context", text, "", 0, 0, true)
+        let _ = self.store.add(self.scopes.scopes[sc].sid, "context", text, "", 0, 0, true)
         self.turn_begin_step(tid)
     }
 
@@ -1975,7 +1979,7 @@ impl Kernel {
         let sid = self.scopes.scopes[self.turns[ti].scope_id].sid
         let framed = "<harness-note>\n" + text + "\n</harness-note>"
         let payload = "{\"text\":" + json_util.quote(framed) + ",\"source\":\"harness\"}"
-        let _ = self.store.append(sid, "context", payload, "", 0, 0, false)
+        let _ = self.store.add(sid, "context", payload, "", 0, 0, false)
     }
 
     fn turn_flush_note(mut self, tid: i64) {
@@ -2014,7 +2018,7 @@ impl Kernel {
                 return
             }
             self.turns[ti].wrap_up = true
-            let _ = self.store.append(
+            let _ = self.store.add(
                 self.scopes.scopes[sc].sid,
                 "steer",
                 "{\"text\":\"Step budget reached. Do not call any more tools. Write your final report now: what you found, what you changed, and what is unfinished.\"}",
@@ -2067,7 +2071,10 @@ impl Kernel {
                 ci += 1
             }
             self.turns[ti].built_ev_count = path.len()
-            if path.len() > 0 { self.turns[ti].built_last_id = path.ids.get(path.len() - 1) }
+            if path.len() > 0 {
+                util.release(self.turns[ti].built_last_id)
+                self.turns[ti].built_last_id = path.ids.get(path.len() - 1)
+            }
             bc = self.turns[ti].msg_builder.snapshot()
         } else {
             let vis = context.visible(path)
@@ -2103,6 +2110,7 @@ impl Kernel {
         } else {
             let sp = self.system_prompt_for_cached(sc, self.turns[ti].cached_created_ns)
             if !plane_dyn_prompt {
+                util.release(self.turns[ti].cached_sys_prompt)
                 self.turns[ti].cached_sys_prompt = util.str_clone(sp)
                 self.turns[ti].sys_prompt_dirty = false
             }
@@ -2114,6 +2122,7 @@ impl Kernel {
         } else {
             let tj = self.active_tools_json(sc, path)
             if !plane_dyn_tools {
+                util.release(self.turns[ti].cached_tools_json)
                 self.turns[ti].cached_tools_json = util.str_clone(tj)
                 self.turns[ti].tools_json_dirty = false
             }
@@ -2254,6 +2263,7 @@ impl Kernel {
         let sys_p = self.system_prompt_for(scope_id)
         let tools_j = self.active_tools_json(scope_id, path)
         let bc = context.build_messages_with_tokens(path)
+        util.release(bc.json)
         context.tokens_of(str.len(sys_p) + str.len(tools_j)) + bc.tokens
     }
 
@@ -2473,14 +2483,14 @@ impl Kernel {
         let sink = if stream_deltas { self.stream_sink.for_turn(tid) } else { wire_common.StreamSink.noop() }
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let res = llm.complete_stream(env_c, cfg_c, cat_c, mut secs_c, mock_c, req, sink)
             wire_common.release_request(req)
             var c = engine_types.make_comp(comp_kind, tid, true, "", true)
             c.llm_res = res
             q.push(take c)
             0
-        })
+        }).detach()
     }
 
     fn turn_start_model(mut self, tid: i64) with fs.Read + fs.Write {
@@ -2523,6 +2533,7 @@ impl Kernel {
         if ti < 0 || self.turns[ti].done { return }
         let sc = self.turns[ti].scope_id
         let mid = util.new_id("m_")
+        util.release(self.turns[ti].message_id)
         self.turns[ti].message_id = mid
         let use_cache = self.turns[ti].has_step_cache
         self.turns[ti].has_step_cache = false
@@ -2585,8 +2596,7 @@ impl Kernel {
             sb.push_byte(125)
         }
         sb.push_byte(125)
-        let ev = self.store.append(s.sid, "assistant", sb.finish(), "", res.tokens_in, res.tokens_out, false)
-        ev.found
+        self.store.add(s.sid, "assistant", sb.finish(), "", res.tokens_in, res.tokens_out, false)
     }
 
     fn turn_output_cut(mut self, tid: i64, res: wire_common.LlmResult, had_calls: bool) {
@@ -2620,6 +2630,7 @@ impl Kernel {
         let ti = self.find_turn_idx(tid)
         if ti < 0 || self.turns[ti].done { return }
         let sc = self.turns[ti].scope_id
+        util.release(self.turns[ti].last_res_id)
         self.turns[ti].last_res_id = util.str_clone(res.id)
 
         if str.len(res.err) > 0 {
@@ -2760,6 +2771,7 @@ impl Kernel {
             slots.push(take sl)
             i += 1
         }
+        release_uses(uses)
         self.turns[ti].slots = take slots
         self.turn_pump_tools(tid)
     }
@@ -2777,7 +2789,7 @@ impl Kernel {
         self.notice_for(sc, "a stop hook asked the agent to continue")
         let text = "<stop-hook-feedback>\n" + ans.continue_msg + "\n</stop-hook-feedback>\nAddress this, then finish."
         let payload = "{\"text\":" + json_util.quote(text) + ",\"source\":\"stop\"}"
-        let _ = self.store.append(self.scopes.scopes[sc].sid, "context", payload, "", 0, 0, false)
+        let _ = self.store.add(self.scopes.scopes[sc].sid, "context", payload, "", 0, 0, false)
         self.turns[ti].step += 1
         self.turn_begin_step(tid)
     }
@@ -2974,12 +2986,13 @@ impl Kernel {
             if str.len(files_raw) > 2 { sb.push_str(",\"files\":" + files_raw) }
             sb.push_byte(125)
             let record = sb.finish()
-            let _ = self.store.append(sid, "tool_result", record, "", 0, 0, true)
-            util.release(self.turns[ti].slots[i].out_content)
-            self.turns[ti].slots[i].out_content = ""
+            let _ = self.store.add(sid, "tool_result", record, "", 0, 0, true)
             i += 1
         }
         if batched_tx { let _ = self.store.commit_tx() }
+        i = 0
+        while i < n { release_slot(self.turns[ti].slots[i]); i += 1 }
+        self.turns[ti].slots = Vec.new()
         self.turn_flush_note(tid)
         if self.scopes.scopes[sc].cancel.requested() {
             self.turn_finish(tid, "cancelled", "")
@@ -3006,6 +3019,23 @@ impl Kernel {
         }
         self.turns[ti].step += 1
         self.turn_begin_step(tid)
+    }
+
+    /// Marks a finished turn as no longer in use and frees its copies of the conversation.
+    fn retire_turn(mut self, ti: i64) {
+        self.turns[ti].active = false
+        util.release(self.turns[ti].messages_json)
+        util.release(self.turns[ti].sys_prompt)
+        util.release(self.turns[ti].tools_json)
+        util.release(self.turns[ti].cached_sys_prompt)
+        util.release(self.turns[ti].cached_tools_json)
+        self.turns[ti].messages_json = ""
+        self.turns[ti].sys_prompt = ""
+        self.turns[ti].tools_json = ""
+        self.turns[ti].cached_sys_prompt = ""
+        self.turns[ti].cached_tools_json = ""
+        self.turns[ti].path.clear()
+        self.turns[ti].msg_builder = context.MsgBuilder.new()
     }
 
     fn turn_finish(mut self, tid: i64, stop_reason: str, err: str) with fs.Read + fs.Write {
@@ -3037,10 +3067,10 @@ impl Kernel {
             self.notify_hooks(sc, "turn_end", r.stop_reason)
         }
         if auto_owned {
-            self.turns[ti].active = false
+            self.retire_turn(ti)
         }
         if child_id > 0 {
-            self.turns[ti].active = false
+            self.retire_turn(ti)
             self.child_turn_done(child_id, r)
         }
         if str.len(sid) > 0 && !self.cancelled() {
@@ -3281,7 +3311,7 @@ impl Kernel {
         let cancel_c = s.cancel.clone_token()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let v = reviewer.run_review(env_c, cfg_c, cat_c, mut secs_c, mock_c, sys_p, transcript, rev_model, sid_c, cancel_c)
             var c = engine_types.make_comp(engine_types.COMP_REVIEW_DONE, pid, true, v.reason, true)
             c.sub_kind = v.kind
@@ -3291,7 +3321,7 @@ impl Kernel {
             c.f1 = v.cost_usd
             q.push(take c)
             0
-        })
+        }).detach()
     }
 
     fn dispatch_reviewed(mut self, pid: i64, v: reviewer.ReviewVerdict) with fs.Read + fs.Write {
@@ -3453,7 +3483,7 @@ impl Kernel {
                 self.ensure_child_env()
                 let out = self.shells.start(owner_sid, cmd, argv, cwd, self.child_env)
                 if !out.is_error && str.len(cur_sid) > 0 {
-                    let _ = self.store.append(cur_sid, "tools_activated", "{\"names\":[\"bash_kill\",\"bash_output\"]}", "", 0, 0, false)
+                    let _ = self.store.add(cur_sid, "tools_activated", "{\"names\":[\"bash_kill\",\"bash_output\"]}", "", 0, 0, false)
                 }
                 let env_json = coerce.envelope_result(out)
                 self.queue.push(take engine_types.make_comp(engine_types.COMP_TOOL_RAW_DONE, pid, !out.is_error, env_json, false))
@@ -3485,6 +3515,7 @@ impl Kernel {
                 tools.edit_tool(te, inp)
             }
             self.dispatch_finish_output(pid, out)
+            tools.release_output(out)
             return
         }
         if (str.eq(name, "grep") || str.eq(name, "glob")) && !self.async_asker && self.running_turns() <= 1 && self.active_children_count() == 0 {
@@ -3492,6 +3523,7 @@ impl Kernel {
             let se = search.SearchEnv { env: self.env, cwd: cwd, cancel: self.scopes.scopes[sc].cancel.clone_token(), perms: search_perms, tool: name }
             let out = if str.eq(name, "grep") { search.grep_tool(se, inp) } else { search.glob_tool(se, inp) }
             self.dispatch_finish_output(pid, out)
+            tools.release_output(out)
             return
         }
 
@@ -3526,7 +3558,7 @@ impl Kernel {
         let ws_kk = util.str_clone(self.cfg.web_search_key_keychain)
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let out = run_core_tool_worker(
                 name, inp, env_c, child_env_c, cwd, cancel_c,
                 bash_argv, bash_timeout, search_perms,
@@ -3534,8 +3566,9 @@ impl Kernel {
             )
             let env_json = coerce.envelope_result(out)
             q.push(take engine_types.make_comp(engine_types.COMP_TOOL_RAW_DONE, pid, !out.is_error, env_json, true))
+            tools.release_output(out)
             0
-        })
+        }).detach()
     }
 
     fn record_direct_change(mut self, ci: i64, cwd: str, ch: tools.FileChange) -> str {
@@ -3704,7 +3737,8 @@ impl Kernel {
         let tkind = self.calls[ci].tool.kind
         let tname = util.str_clone(self.calls[ci].tool.name)
 
-        var content = util.str_clone(text)
+        var content = ""
+        var parsed = false // `content` came from inside `text`
         var is_err = !ok
         var images = ""
         var attachments = ""
@@ -3721,6 +3755,7 @@ impl Kernel {
                 let cidx = doc.obj_find(0, "content")
                 if cidx >= 0 && doc.node_kind(cidx) == json_util.J_STRING {
                     content = doc.node_str(cidx)
+                    parsed = true
                     let ii = doc.obj_find(0, "images")
                     if ii >= 0 && doc.node_kind(ii) == json_util.J_ARRAY && doc.node_len(ii) > 0 {
                         images = json_util.node_raw(doc, ii)
@@ -3738,6 +3773,7 @@ impl Kernel {
             let doc = json.parse(text)
             if doc.is_valid() && doc.root_kind() == json_util.J_OBJECT && doc.obj_find(0, "report") >= 0 {
                 content = doc.obj_get_str(0, "report")
+                parsed = true
                 footer = doc.obj_get_str(0, "footer")
                 has_meta = true
                 child = doc.obj_get_str(0, "child")
@@ -3747,7 +3783,7 @@ impl Kernel {
             }
         }
 
-        self.calls[ci].out_content = content
+        self.calls[ci].out_content = if str.len(content) > 0 || parsed { content } else { util.str_clone(text) }
         self.calls[ci].out_is_error = is_err
         self.calls[ci].out_images = images
         self.calls[ci].out_attachments = attachments
@@ -3837,19 +3873,16 @@ impl Kernel {
         } else {
             content = util.truncate_middle(full, tools.MAX_OUTPUT)
         }
-        util.release(full)
 
         if taint && ran && origin == engine_types.ORIG_LOOP {
             let src = if has_meta { "agent:" + agent } else { name }
             let framed = gate.taint_wrap(src, content)
-            util.release(content)
             content = framed
         }
         let for_caller = util.str_clone(content)
         if str.len(note) + str.len(footer) > 0 {
             let tail = (if str.len(note) > 0 { "\n" + note } else { "" }) + (if str.len(footer) > 0 { "\n" + footer } else { "" })
             let joined = content + tail
-            util.release(content)
             content = joined
         }
 
@@ -3872,17 +3905,18 @@ impl Kernel {
             if str.len(files) > 0 { isb.push_str(",\"files\":" + files) }
             if has_meta && str.len(child) > 0 { isb.push_str(",\"child\":"); json_util.push_quoted(mut isb, child) }
             isb.push_byte(125)
-            let _ = self.store.append(sid, "inner_tool_call", isb.finish(), "", 0, 0, taint)
+            let _ = self.store.add(sid, "inner_tool_call", isb.finish(), "", 0, 0, taint)
         }
 
         if owner_kind == CALL_OWNER_TURN_SLOT {
-            let c_out = if origin == engine_types.ORIG_PLUGIN { for_caller } else { content }
-            let im_out = if origin == engine_types.ORIG_LOOP { images } else { "" }
-            let at_out = if origin == engine_types.ORIG_LOOP { attachments } else { "" }
-            let ch_out = if has_meta { child } else { "" }
-            let us_out = if has_meta { usage } else { "" }
-            self.turn_slot_done_direct(owner_id, owner_sub, c_out, is_error, im_out, at_out, files, ch_out, us_out)
-            util.release(content)
+            // Each text goes straight to the call: a second name for it would keep it from being freed
+            let loop_ = origin == engine_types.ORIG_LOOP
+            self.turn_slot_done_direct(
+                owner_id, owner_sub, if origin == engine_types.ORIG_PLUGIN { for_caller } else { content }, is_error,
+                if loop_ { images } else { "" }, if loop_ { attachments } else { "" }, files,
+                if has_meta { child } else { "" }, if has_meta { usage } else { "" },
+            )
+            release_call(self.calls[ci])
             return
         }
 
@@ -3904,6 +3938,7 @@ impl Kernel {
         if owner_kind == CALL_OWNER_HOST_JS && self.plane_started {
             self.plane.resolve_host_call(owner_id, owner_sub, true, out_json)
         }
+        release_call(self.calls[ci])
     }
 
     // ---- Sub-Agent Supervisor --------------------------------------------------
@@ -4119,7 +4154,7 @@ impl Kernel {
         if has_fork_res {
             let ftxt = if str.len(schema_text) > 0 { fork_result + "\n\n" + instructions } else { fork_result }
             let tr_pay = "{\"tool_use_id\":" + json_util.quote(call_id) + ",\"name\":\"agent\",\"content\":" + json_util.quote(ftxt) + ",\"is_error\":false}"
-            let _ = self.store.append(child_sid, "tool_result", tr_pay, "", 0, 0, false)
+            let _ = self.store.add(child_sid, "tool_result", tr_pay, "", 0, 0, false)
             let hev = self.store.get_event(head)
             if hev.found {
                 let hdoc = json.parse(hev.payload)
@@ -4133,7 +4168,7 @@ impl Kernel {
                                 let sib = "{\"tool_use_id\":" + json_util.quote(uses[ui].id) +
                                           ",\"name\":" + json_util.quote(uses[ui].name) +
                                           ",\"content\":\"(handled by the parent agent; not visible to you)\",\"is_error\":false}"
-                                let _ = self.store.append(child_sid, "tool_result", sib, "", 0, 0, false)
+                                let _ = self.store.add(child_sid, "tool_result", sib, "", 0, 0, false)
                             }
                             ui += 1
                         }
@@ -4155,7 +4190,7 @@ impl Kernel {
                 ti += 1
             }
             if pre.len() > 0 {
-                let _ = self.store.append(child_sid, "tools_activated", "{\"names\":" + json_util.strvec_to_json(pre) + "}", "", 0, 0, false)
+                let _ = self.store.add(child_sid, "tools_activated", "{\"names\":" + json_util.strvec_to_json(pre) + "}", "", 0, 0, false)
             }
         }
 
@@ -4437,7 +4472,7 @@ impl Kernel {
                 var si: i64 = 0
                 while si < self.children[i].steer.len() {
                     let payload = "{\"text\":" + json_util.quote(self.children[i].steer.get(si)) + ",\"from\":\"parent\"}"
-                    let _ = self.store.append(sid, "steer", payload, "", 0, 0, false)
+                    let _ = self.store.add(sid, "steer", payload, "", 0, 0, false)
                     si += 1
                 }
                 self.children[i].steer = StrVec.new()
@@ -4448,7 +4483,7 @@ impl Kernel {
         let due = self.replay.due_reports(sid)
         var di: i64 = 0
         while di < due.len() {
-            let _ = self.store.append(sid, "agent_report", due.get(di), "", 0, 0, true)
+            let _ = self.store.add(sid, "agent_report", due.get(di), "", 0, 0, true)
             di += 1
         }
     }
@@ -4460,7 +4495,7 @@ impl Kernel {
             if self.children[i].active && self.children[i].background &&
                self.children[i].state == CHILD_DONE && str.len(self.children[i].report_event) > 0 &&
                str.eq(self.children[i].parent_sid, sid) {
-                let _ = self.store.append(sid, "agent_report", self.children[i].report_event, "", 0, 0, true)
+                let _ = self.store.add(sid, "agent_report", self.children[i].report_event, "", 0, 0, true)
                 self.children[i].active = false
                 self.children[i].delivered = true
                 n += 1
@@ -4529,7 +4564,7 @@ impl Kernel {
                 self.emit_notice(a.sid, a.text)
             } else if a.kind == engine_types.ACT_STORE_APPEND {
                 if str.len(a.sid) > 0 {
-                    let _ = self.store.append(a.sid, a.name, a.text, "", 0, 0, false)
+                    let _ = self.store.add(a.sid, a.name, a.text, "", 0, 0, false)
                 }
             } else if a.kind == engine_types.ACT_REGISTER_AGENT {
                 let err = self.profiles.add_plugin(a.owner, a.name, a.text)
@@ -4611,7 +4646,7 @@ impl Kernel {
         var secs_c = self.secrets.clone_handle()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let fr = host.run_fetch(env_c, pname_c, refs, pf.req)
             var ui: i64 = 0
             while ui < fr.used.len() {
@@ -4620,7 +4655,7 @@ impl Kernel {
             }
             q.push(take engine_types.make_comp(engine_types.COMP_FETCH_DONE, op_id, fr.ok, fr.text, true))
             0
-        })
+        }).detach()
     }
 
     fn start_host_llm(mut self, iso_id: i64, res_id: i64, plugin_name: str, payload_json: str) with fs.Read + fs.Write {
@@ -4650,13 +4685,13 @@ impl Kernel {
         let mock_c = llm.clone_mock(self.mock)
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let res = llm.complete(env_c, cfg_c, cat_c, mut secs_c, mock_c, parsed.req)
             let ok = str.len(res.err) == 0
             let txt = if ok { host.format_llm_reply(res) } else { res.err }
             q.push(take engine_types.make_comp(engine_types.COMP_PLUGIN_LLM_DONE, op_id, ok, txt, true))
             0
-        })
+        }).detach()
     }
 
     fn finish_host_op(mut self, op_id: i64, ok: bool, text: str) {
@@ -4803,11 +4838,11 @@ impl Kernel {
             let ss = self.plane.mcp.servers[idx].sub_stop.clone()
             let q = self.queue.clone_handle()
             self.inflight += 1
-            let _ = thread.spawn(move || {
+            thread.spawn(move || {
                 let r = mcp.worker_fetch_catalog(spec_c, env_c, cenv_c, conn_c, meta_c, tc, rc, pc, ss)
                 q.push(take engine_types.make_comp(engine_types.COMP_MCP_RPC_DONE, op_id, r.ok, r.text, true))
                 0
-            })
+            }).detach()
             i += 1
         }
     }
@@ -4840,11 +4875,11 @@ impl Kernel {
         let ss = self.plane.mcp.servers[idx].sub_stop.clone()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let r = mcp.worker_call_tool(spec_c, env_c, cenv_c, conn_c, meta_c, tc, rc, pc, ss, tool_c, args_c, cached_schema)
             q.push(take engine_types.make_comp(engine_types.COMP_MCP_RPC_DONE, op_id, r.ok, r.text, true))
             0
-        })
+        }).detach()
     }
 
     fn start_mcp_read_resource(mut self, pid: i64, who: engine_types.SessionRef, server: str, uri: str) with fs.Read + fs.Write {
@@ -4872,11 +4907,11 @@ impl Kernel {
         let ss = self.plane.mcp.servers[idx].sub_stop.clone()
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let r = mcp.worker_read_resource(spec_c, env_c, cenv_c, conn_c, meta_c, tc, rc, pc, ss, uri_c)
             q.push(take engine_types.make_comp(engine_types.COMP_MCP_RPC_DONE, op_id, r.ok, r.text, true))
             0
-        })
+        }).detach()
     }
 
     fn start_mcp_list_batch(
@@ -4953,11 +4988,11 @@ impl Kernel {
             let ss = self.plane.mcp.servers[idx].sub_stop.clone()
             let q = self.queue.clone_handle()
             self.inflight += 1
-            let _ = thread.spawn(move || {
+            thread.spawn(move || {
                 let r = mcp.worker_list_items(spec_c, env_c, cenv_c, conn_c, meta_c, tc, rc, pc, ss, is_prompts, strict)
                 q.push(take engine_types.make_comp(engine_types.COMP_MCP_RPC_DONE, op_id, r.ok, r.text, true))
                 0
-            })
+            }).detach()
             i += 1
         }
     }
@@ -5144,11 +5179,11 @@ impl Kernel {
             let args_c = mapped.args_json
             let q = self.queue.clone_handle()
             self.inflight += 1
-            let _ = thread.spawn(move || {
+            thread.spawn(move || {
                 let r = mcp.worker_get_prompt(spec_c, env_c, cenv_c, conn_c, meta_c, tc, rc, pc, ss, pname, args_c)
                 q.push(take engine_types.make_comp(engine_types.COMP_MCP_RPC_DONE, op_id, r.ok, r.text, true))
                 0
-            })
+            }).detach()
         }
     }
 
@@ -5179,13 +5214,13 @@ impl Kernel {
         let mock_c = llm.clone_mock(self.mock)
         let q = self.queue.clone_handle()
         self.inflight += 1
-        let _ = thread.spawn(move || {
+        thread.spawn(move || {
             let res = llm.complete(env_c, cfg_c, cat_c, mut secs_c, mock_c, req)
             var c = engine_types.make_comp(engine_types.COMP_TITLE_DONE, jid, str.len(res.err) == 0, "", true)
             c.llm_res = res
             q.push(take c)
             0
-        })
+        }).detach()
     }
 
     fn title_done(mut self, jid: i64, res: wire_common.LlmResult) {
@@ -5253,7 +5288,7 @@ impl Kernel {
         let ti = self.find_turn_idx(tid)
         if ti < 0 { return engine_types.empty_turn_result() }
         let r = clone_turn_result(self.turns[ti].result)
-        self.turns[ti].active = false
+        self.retire_turn(ti)
         r
     }
 
@@ -5308,6 +5343,48 @@ impl Kernel {
             self.pump_smart(20)
         }
     }
+}
+
+/// Frees the text of a finished tool call; the record itself stays in `calls`, inactive.
+fn release_call(c: PendingCall) {
+    util.release(c.call_id)
+    util.release(c.tool.name)
+    util.release(c.tool.mcp_server)
+    util.release(c.tool.mcp_tool)
+    util.release(c.input_json)
+    util.release(c.summary)
+    util.release(c.out_images)
+    util.release(c.out_attachments)
+    util.release(c.out_files)
+    util.release(c.out_footer)
+    util.release(c.out_child)
+    util.release(c.out_agent)
+    util.release(c.out_usage)
+}
+
+fn release_uses(uses: Vec[context.ToolUseItem]) {
+    var i: i64 = 0
+    while i < uses.len() {
+        util.release(uses[i].id)
+        util.release(uses[i].name)
+        util.release(uses[i].input_json)
+        i += 1
+    }
+}
+
+/// Frees the text of a tool slot whose result has been recorded.
+fn release_slot(s: ToolSlot) {
+    util.release(s.id)
+    util.release(s.name)
+    util.release(s.input_json)
+    util.release(s.access.path)
+    util.release(s.result_json)
+    util.release(s.out_content)
+    util.release(s.out_images)
+    util.release(s.out_attachments)
+    util.release(s.out_files)
+    util.release(s.out_child)
+    util.release(s.out_usage)
 }
 
 // ---- Off-Thread Worker Functions -----------------------------------------------

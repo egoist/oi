@@ -650,6 +650,7 @@ fn drain_client(mut k: kernel.Kernel, sub_id: i64, output_mode: i64, mut line: L
         } else if output_mode == OUT_STREAM_JSON {
             emit_stream_json(upds[i])
         }
+        engine_types.release_update(upds[i])
         i += 1
     }
     let asks = k.take_new_asks()

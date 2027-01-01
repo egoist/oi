@@ -414,6 +414,25 @@ impl Capture {
     }
 }
 
+/// Frees a tool's output once it has been passed on.
+pub fn release_output(out: ToolOutput) {
+    util.release(out.content)
+    util.release(out.change.path)
+    util.release(out.change.before)
+    util.release(out.change.after)
+    var i: i64 = 0
+    while i < out.images.len() {
+        util.release(out.images[i].data)
+        i += 1
+    }
+    i = 0
+    while i < out.attachments.len() {
+        util.release(out.attachments[i].data)
+        util.release(out.attachments[i].name)
+        i += 1
+    }
+}
+
 pub fn env_dict_to_entries(env: Dict) -> StrVec {
     let ks = env.keys()
     var out = StrVec.with_capacity(ks.len())

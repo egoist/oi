@@ -1004,7 +1004,10 @@ pub fn build_messages_with_tokens(path: store.EventList) -> BuiltContext {
 
 /// Reconstructs the canonical (Anthropic-shaped) JSON message array for a root-to-head path.
 pub fn build_messages(path: store.EventList) -> str {
-    build_messages_with_tokens(path).json
+    let bc = build_messages_with_tokens(path)
+    let j = util.str_clone(bc.json) // a local that Grace frees, unlike the field
+    util.release(bc.json)
+    j
 }
 
 /// Appends a user text block to an already-built canonical messages JSON array (used by cached compaction).

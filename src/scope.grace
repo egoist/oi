@@ -183,10 +183,10 @@ impl ScopePool {
         mut self,
         sid: str,
         cwd: str,
-        model: catalog.Model,
+        take model: catalog.Model,
         effort: str,
         fast: bool,
-        policy: ScopePolicy,
+        take policy: ScopePolicy,
     ) -> i64 {
         let id = self.scopes.len()
         self.scopes.push(Scope {
@@ -223,7 +223,7 @@ impl ScopePool {
         effort_in: str,
         has_fast: bool,
         fast_in: bool,
-        policy: ScopePolicy,
+        take policy: ScopePolicy,
         agent: str,
         label: str,
         parent_call: str,
@@ -234,7 +234,7 @@ impl ScopePool {
     ) -> i64 {
         let p = self.scopes[parent_id]
         let eff_cwd = if str.len(cwd_in) > 0 { util.str_clone(cwd_in) } else { util.str_clone(p.cwd) }
-        let eff_model = if has_model { model_in } else { p.model }
+        let eff_model = catalog.clone_model(if has_model { model_in } else { p.model })
         let eff_effort = if str.len(effort_in) > 0 { util.str_clone(effort_in) } else { util.str_clone(p.effort) }
         let eff_fast = if has_fast { fast_in } else { p.fast }
         let tok = if detach_cancel { CancelToken.new(self.kernel_cancel.clone()) } else { p.cancel.child() }
@@ -386,7 +386,7 @@ test "scope glob_match ceiling and cancel chain" {
     var pool = ScopePool.new()
     let cat = catalog.Catalog.new()
     let m = cat.resolve("opus-4-6")
-    let r = pool.create_root("s_1", "/tmp", m, "high", false, default_policy())
+    let r = pool.create_root("s_1", "/tmp", catalog.clone_model(m), "high", false, default_policy())
     var cp = default_policy()
     cp.ceiling = config.MODE_READ_ONLY
     let c = pool.create_child(r, "s_2", "", false, m, "", false, false, cp, "explore", "find", "tc_1", 8, false, "", false)
