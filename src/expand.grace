@@ -237,13 +237,12 @@ fn expand_mentions(
             add_note(mut notes, mut has_notes, "@" + mpath + " not attached (at most " + str.from_i64(MAX_MENTIONS) + " files)")
             continue
         }
-        if gate.is_sensitive(env, abs) {
+        let lex = util.lexical_path(env, cwd, mpath)
+        if gate.is_sensitive(env, abs) || gate.is_sensitive(env, lex) {
             add_note(mut notes, mut has_notes, "@" + mpath + " not attached (credential store)")
             continue
         }
-        let dec = cfg.permissions.decide(rules.RuleCall {
-            tool: "read", kind: rules.CALL_PATH, subject: abs, cwd: cwd, home: home,
-        })
+        let dec = gate.path_rule(cfg, env, cwd, "read", abs, lex, gate.DEC_ALLOW)
         if dec.matched && dec.action == rules.EFF_DENY {
             add_note(mut notes, mut has_notes, "@" + mpath + " not attached (denied by " + dec.text + ")")
             continue

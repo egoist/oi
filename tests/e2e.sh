@@ -607,6 +607,37 @@ check "a keychain ref reads the fallback file" 'grep -q "token is \[REDACTED:" <
 check "tools cannot read the fallback file" 'grep -qF "reading $FB is blocked by policy (credential store)" <<<"$out"' "$out"
 rm -f "$FB"
 
+section "Protected files behind symlinks"
+L=$(cd "$T" && pwd -P)/links; mkdir -p "$L"/{w,tmp,real/.ssh,real/.local/share/oi,real/private,real/Downloads,dots/ssh,dots/private,linked/.aws,linked/.config/oi,loop/work}
+for f in real/.ssh/cfg real/.local/share/oi/secrets.json real/private/p dots/ssh/cfg dots/aws dots/private/p; do echo SEKRIT > "$L/$f"; done
+ln -s "$L/real" "$L/home"; ln -s "$L/dots/ssh" "$L/linked/.ssh"; ln -s "$L/dots/aws" "$L/linked/.aws/credentials"
+ln -s "$L/dots/private" "$L/linked/private"; ln -s "$L/linked/.ssh" "$L/w/lnk"; ln -s "$L/loop" "$L/loop/.docker"
+mkdir -p "$L/real/.config/oi"; echo '{"permissions":{"deny":["read(~/private/**)"]}}' | tee "$L/real/.config/oi/config.json" > "$L/linked/.config/oi/config.json"
+# linked_call <home> <tool> <input>: runs one tool call; prints what the model got back, and the UI output
+linked_call() { printf '{"tool":"%s","input":%s}\n{"text":"Done."}\n' "$2" "$3" > "$T/sl.jsonl"; rm -f "$T/sl.rec"
+  (cd "$L/w" && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$L/$1" TMPDIR="$L/tmp" OI_DB="$T/sl.db" OI_MOCK_SCRIPT="$T/sl.jsonl" OI_MOCK_RECORD="$T/sl.rec" timeout 60 "$OI" $([ "${4:-}" = ask ] || echo --yolo) -p go 2>&1); tail -1 "$T/sl.rec"; }
+hidden() { out=$(linked_call "$2" "$3" "$4"); check "$1" '! grep -q "SEKRIT\|lnk/cfg" <<<"$out" && grep -q "blocked by policy\|denied by\|No files found\|No matches\|withheld\|skipped" <<<"$out"' "$out"; }
+unwritten() { target="$L/$5"; out=$(linked_call "$2" "$3" "$4"); check "$1" '[ ! -e "$target" ] && grep -q "blocked by policy\|would cover" <<<"$out"' "$out"; }
+hidden "credentials, HOME is a symlink" home read '{"path":"~/.ssh/cfg"}'
+hidden "credentials, ~/.ssh is a symlink" linked read '{"path":"~/.ssh/cfg"}'
+hidden "credentials, by the name ~/.ssh leads to" linked read "{\"path\":\"$L/dots/ssh/cfg\"}"
+hidden "a linked file inside ~/.aws" linked read "{\"path\":\"$L/dots/aws\"}"
+hidden "oi's own secrets file, HOME is a symlink" home read '{"path":"~/.local/share/oi/secrets.json"}'
+hidden "grep in ~/.ssh, HOME is a symlink" home grep '{"pattern":"SEKRI","path":"~/.ssh","output_mode":"content"}'
+hidden "glob through a link to ~/.ssh" linked glob '{"pattern":"lnk/*"}'
+hidden "deny rule, HOME is a symlink" home read '{"path":"~/private/p"}'
+hidden "deny rule on a symlink, by the name it leads to" linked read "{\"path\":\"$L/dots/private/p\"}"
+unwritten "write to ~/.ssh, HOME is a symlink" home write '{"path":"~/.ssh/new","content":"x"}' real/.ssh/new
+unwritten "write to ~/.ssh, ~/.ssh is a symlink" linked write '{"path":"~/.ssh/new","content":"x"}' dots/ssh/new
+unwritten "bash write_paths on ~/.ssh, HOME is a symlink" home bash '{"command":"echo x > ~/.ssh/new","write_paths":["~/.ssh"]}' real/.ssh/new
+linked_call loop write '{"path":"~/work/a","content":"x"}' > /dev/null
+check "a credential directory linked to HOME does not lock HOME" '[ -s "$L/loop/work/a" ]'
+echo '{"permission_mode":"ask","permissions":{"allow":["edit(~/Downloads/**)","edit(build/**)"]}}' > "$L/real/.config/oi/config.json"
+out=$(linked_call home write '{"path":"~/Downloads/a","content":"x"}' ask)
+ln -s "$L/loop/work" "$L/w/build"; out2=$(linked_call home write '{"path":"build/x","content":"x"}' ask)
+check "an allow rule on ~ works when HOME is a symlink" '[ -s "$L/real/Downloads/a" ]' "$out"
+check "a symlink in the repository does not widen an allow rule" '[ ! -e "$L/loop/work/x" ]' "$out2"
+
 # ---------------------------------------------------------------------------
 section "M3 · ACP over stdio"
 W="$T/w4"; mkdir -p "$W"

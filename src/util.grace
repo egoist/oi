@@ -445,21 +445,36 @@ pub fn rel_to_cwd(cwd: str, abs: str) -> str {
     str_clone(abs)
 }
 
-/// Absolute, cleaned path with symlinks resolved for the longest existing prefix,
-/// so `ln -s /etc x; write x/passwd` cannot escape write roots.
-pub fn canonical_path(env: Dict, cwd: str, p_in: str) -> str with fs.Read {
+/// Absolute, cleaned path exactly as written: `~` expanded, symlinks left alone.
+pub fn lexical_path(env: Dict, cwd: str, p_in: str) -> str {
     var p = if str.len(p_in) == 0 { "." } else { p_in }
     if str.starts_with(p, "~/") {
         p = path_join(home_dir(env), str.slice(p, 2, str.len(p)))
     } else if str.eq(p, "~") {
         p = home_dir(env)
     }
-    let clean = resolve_path(cwd, p)
+    resolve_path(cwd, p)
+}
+
+/// The everyday name of a resolved path. macOS mounts `/Users`, `/private` and others a second
+/// time under `/System/Volumes/Data`, and `realpath` keeps whichever name it was given.
+fn everyday_path(p: str) -> str with fs.Read {
+    let data = "/System/Volumes/Data/"
+    if !str.eq(sys.os(), "macos") || !starts_with_ignore_ascii_case(p, data) { return str_clone(p) }
+    let short = str.slice(p, str.len(data) - 1, str.len(p))
+    if fs.exists(short) { short } else { str_clone(p) }
+}
+
+/// Absolute, cleaned path with symlinks resolved for the longest existing prefix,
+/// so `ln -s /etc x; write x/passwd` cannot escape write roots.
+pub fn canonical_path(env: Dict, cwd: str, p_in: str) -> str with fs.Read {
+    let clean = lexical_path(env, cwd, p_in)
     var head = clean
     var tail = ""
     while true {
-        let resolved = fs.realpath(head)
-        if str.len(resolved) > 0 {
+        let found = fs.realpath(head)
+        if str.len(found) > 0 {
+            let resolved = everyday_path(found)
             if str.len(tail) == 0 { return resolved }
             return path_join(resolved, tail)
         }

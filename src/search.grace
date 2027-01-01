@@ -79,9 +79,9 @@ fn is_ci_fs() -> bool {
     str.eq(os, "macos") || str.eq(os, "windows")
 }
 
-fn file_allowed_fast(e: SearchEnv, sm: gate.SensitiveMatcher, home: str, abs: str, kind: i64) -> bool with fs.Read {
-    var target = abs
-    if kind == fs.ENTRY_LINK {
+fn file_allowed_fast(e: SearchEnv, sm: gate.SensitiveMatcher, home: str, abs: str, real: str, kind: i64) -> bool with fs.Read {
+    var target = real
+    if kind == fs.ENTRY_LINK || (str.starts_with(abs, "/System/Volumes/") && str.eq(sys.os(), "macos")) {
         target = util.canonical_path(e.env, e.cwd, abs)
     }
     if gate.is_sensitive_fast(sm, target) || (!str.eq(target, abs) && gate.is_sensitive_fast(sm, abs)) {
@@ -212,6 +212,9 @@ pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
     let sm = gate.new_sensitive_matcher(e.env)
     let home = sm.home
     let start_is_cwd = str.eq(start, e.cwd)
+    // The pattern's leading directories can go through a symlink
+    let real_start = util.canonical_path(e.env, "/", start)
+    let via_link = !str.eq(real_start, start)
     var matched_paths = StrVec.with_capacity(walked.rels.len())
     var matched_abss = StrVec.with_capacity(walked.rels.len())
     var skipped: i64 = 0
@@ -221,7 +224,8 @@ pub fn glob_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
         let rel = walked.rels.get(i)
         if !use_fast_suf && !glob.match_opts(sub, rel, mopts) { i += 1; continue }
         let abs = walked.abss.get(i)
-        if !file_allowed_fast(e, sm, home, abs, walked.kinds[i]) { skipped += 1; i += 1; continue }
+        let real = if via_link { util.path_join(real_start, rel) } else { abs }
+        if !file_allowed_fast(e, sm, home, abs, real, walked.kinds[i]) { skipped += 1; i += 1; continue }
         matched_paths.push(if start_is_cwd { rel } else { util.rel_to_cwd(e.cwd, abs) })
         matched_abss.push(abs)
         i += 1
@@ -1017,7 +1021,7 @@ fn stream_grep_dir(
                 return false
             }
             if filter_accepts(pats, child_rel, ci_fs) {
-                if !file_allowed_fast(e, sm, home, child_abs, dt) {
+                if !file_allowed_fast(e, sm, home, child_abs, child_abs, dt) {
                     st.skipped += 1
                 } else {
                     let shown = if root_is_cwd { child_rel } else { util.rel_to_cwd(e.cwd, child_abs) }
@@ -1147,7 +1151,7 @@ pub fn grep_tool(e: SearchEnv, input_json: str) -> tools.ToolOutput with fs.Read
             let rel = walked.rels.get(i)
             if !filter_accepts(pats, rel, ci_fs) { i += 1; continue }
             let abs = walked.abss.get(i)
-            if !file_allowed_fast(e, sm, home, abs, walked.kinds[i]) { st.skipped += 1; i += 1; continue }
+            if !file_allowed_fast(e, sm, home, abs, abs, walked.kinds[i]) { st.skipped += 1; i += 1; continue }
             filt_abss.push(abs)
             filt_showns.push(if target_is_cwd { rel } else { util.rel_to_cwd(e.cwd, abs) })
             i += 1

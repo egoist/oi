@@ -3471,22 +3471,7 @@ impl Kernel {
             return
         }
         if (str.eq(name, "grep") || str.eq(name, "glob")) && !self.async_asker && self.running_turns() <= 1 && self.active_children_count() == 0 {
-            var search_perms = rules.RuleSet.new()
-            var ri: i64 = 0
-            while ri < self.cfg.permissions.len() {
-                if self.cfg.permissions.effects[ri] != rules.EFF_ALLOW {
-                    search_perms.add_rule(rules.Rule {
-                        valid: true,
-                        action: self.cfg.permissions.effects[ri],
-                        text: self.cfg.permissions.texts.get(ri),
-                        tool: self.cfg.permissions.tools.get(ri),
-                        has_spec: self.cfg.permissions.has_specs[ri] != 0,
-                        spec: self.cfg.permissions.specs.get(ri),
-                        trusted: self.cfg.permissions.trusteds[ri] != 0,
-                    })
-                }
-                ri += 1
-            }
+            let search_perms = self.cfg.permissions.search_limits(self.env, cwd)
             let se = search.SearchEnv { env: self.env, cwd: cwd, cancel: self.scopes.scopes[sc].cancel.clone_token(), perms: search_perms, tool: name }
             let out = if str.eq(name, "grep") { search.grep_tool(se, inp) } else { search.glob_tool(se, inp) }
             self.dispatch_finish_output(pid, out)
@@ -3511,21 +3496,7 @@ impl Kernel {
         }
         var search_perms = rules.RuleSet.new()
         if str.eq(name, "grep") || str.eq(name, "glob") {
-            var ri: i64 = 0
-            while ri < self.cfg.permissions.len() {
-                if self.cfg.permissions.effects[ri] != rules.EFF_ALLOW {
-                    search_perms.add_rule(rules.Rule {
-                        valid: true,
-                        action: self.cfg.permissions.effects[ri],
-                        text: self.cfg.permissions.texts.get(ri),
-                        tool: self.cfg.permissions.tools.get(ri),
-                        has_spec: self.cfg.permissions.has_specs[ri] != 0,
-                        spec: self.cfg.permissions.specs.get(ri),
-                        trusted: self.cfg.permissions.trusteds[ri] != 0,
-                    })
-                }
-                ri += 1
-            }
+            search_perms = self.cfg.permissions.search_limits(self.env, cwd)
         }
         let trusted_hosts = if str.eq(name, "web_fetch") || str.eq(name, "web_search") {
             self.cfg.permissions.trusted_hosts()

@@ -208,7 +208,7 @@ fn safe_target(env: Dict, roots: StrVec, path: str) -> str with fs.Read {
     let parent = util.canonical_path(env, "/", par_dir)
     let via_parent = util.path_join(parent, util.basename(clean))
     if !str.eq(canon, via_parent) { return "" }
-    if gate.is_sensitive(env, canon) { return "" }
+    if gate.is_sensitive(env, canon) || gate.is_sensitive(env, clean) { return "" }
     var i: i64 = 0
     while i < roots.len() {
         let r = roots.get(i)

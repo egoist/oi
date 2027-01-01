@@ -4,6 +4,7 @@
 use std.str
 use std.json
 use std.json.{JsonDoc}
+use std.collections.{Dict}
 use util
 use json_util
 use glob
@@ -281,6 +282,46 @@ impl RuleSet {
         true
     }
 
+    /// The deny and ask rules for files, with symlinks resolved in the literal start of each
+    /// pattern. Tools see resolved paths, which `read(~/private/**)` would miss when `~` or
+    /// `~/private` is a symlink. Allow rules are left out: following a symlink in a repository
+    /// must not widen what they grant.
+    pub fn resolved_limits(self, env: Dict, cwd: str) -> RuleSet with fs.Read {
+        var out = RuleSet.new()
+        var i: i64 = 0
+        while i < self.effects.len() {
+            let tool = self.tools.get(i)
+            if self.effects[i] != EFF_ALLOW && self.has_specs[i] != 0 &&
+               !str.eq(tool, "bash") && !str.eq(tool, "web_fetch") && !str.eq(tool, "hook") {
+                let spec = self.specs.get(i)
+                let real = resolve_pattern(env, cwd, spec)
+                if !str.eq(real, spec) { out.push_rule(self, i, real) }
+            }
+            i += 1
+        }
+        out
+    }
+
+    /// Every deny and ask rule, as written and resolved, for checking many files in one search.
+    pub fn search_limits(self, env: Dict, cwd: str) -> RuleSet with fs.Read {
+        var out = self.resolved_limits(env, cwd)
+        var i: i64 = 0
+        while i < self.effects.len() {
+            if self.effects[i] != EFF_ALLOW { out.push_rule(self, i, self.specs.get(i)) }
+            i += 1
+        }
+        out
+    }
+
+    fn push_rule(mut self, from: RuleSet, i: i64, spec: str) {
+        self.effects.push(from.effects[i])
+        self.texts.push(from.texts.get(i))
+        self.tools.push(from.tools.get(i))
+        self.has_specs.push(from.has_specs[i])
+        self.specs.push(spec)
+        self.trusteds.push(from.trusteds[i])
+    }
+
     /// True if any deny or ask rule covers reading `abs` by `tool` (`grep`/`glob`).
     pub fn blocks_read(self, tool: str, abs: str, cwd: str, home: str) -> bool {
         let call = RuleCall { tool: tool, kind: CALL_PATH, subject: abs, cwd: cwd, home: home }
@@ -311,6 +352,24 @@ impl RuleSet {
         }
         out
     }
+}
+
+/// `pattern` made absolute, with symlinks resolved up to its first wildcard.
+fn resolve_pattern(env: Dict, cwd: str, pattern: str) -> str with fs.Read {
+    let full = util.lexical_path(env, cwd, pattern)
+    let parts = str.split(full, "/")
+    var head = ""
+    var i: i64 = 0
+    while i < parts.len() && !glob.has_meta(parts.get(i)) {
+        head = if i == 0 { parts.get(i) } else { head + "/" + parts.get(i) }
+        i += 1
+    }
+    var out = if str.len(head) == 0 { "" } else { util.canonical_path(env, "/", head) }
+    while i < parts.len() {
+        out = util.trim_end_chars(out, "/") + "/" + parts.get(i)
+        i += 1
+    }
+    out
 }
 
 fn tool_matches(rule_tool: str, tool: str) -> bool {

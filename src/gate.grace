@@ -3,6 +3,7 @@
 
 use std.str
 use std.fs
+use std.sys
 use std.json
 use std.json.{JsonDoc}
 use std.collections.{Dict}
@@ -72,46 +73,138 @@ fn sensitive_dirs() -> StrVec {
     v
 }
 
+/// macOS and Windows find `~/.SSH` and `~/.ssh` alike, and Windows accepts both slashes.
+fn folds_paths() -> bool {
+    let os = sys.os()
+    str.eq(os, "macos") || str.eq(os, "windows")
+}
+
+fn fold_path(p: str) -> str {
+    if !folds_paths() { return util.str_clone(p) }
+    var out = str.to_lower(if str.eq(sys.os(), "windows") { str.replace_all(p, "\\", "/") } else { p })
+    if has_non_ascii(out) {
+        // The other characters that a case-insensitive disk treats as these letters
+        let from = str.split("\u{17F} \u{212A} \u{DF} \u{1E9E} \u{FB00} \u{FB01} \u{FB02} \u{FB03} \u{FB04} \u{FB05} \u{FB06}", " ")
+        let to = str.split("s k ss ss ff fi fl ffi ffl st st", " ")
+        var i: i64 = 0
+        while i < from.len() { out = str.replace_all(out, from.get(i), to.get(i)); i += 1 }
+    }
+    // See `util.everyday_path`; a search below /System meets files under this name
+    if str.starts_with(out, "/system/volumes/data/") && str.eq(sys.os(), "macos") { return str.slice(out, 20, str.len(out)) }
+    out
+}
+
+fn has_non_ascii(s: str) -> bool {
+    var i: i64 = 0
+    while i < str.len(s) {
+        if (str.byte_at(s, i) & 255) >= 128 { return true }
+        i += 1
+    }
+    false
+}
+
+/// Adds `p` and the place it leads to once symlinks are resolved. Tools work on resolved
+/// paths, so a guard on `~/.ssh` alone misses it when `~` or `~/.ssh` is a symlink.
+fn push_guard(mut out: StrVec, env: Dict, p: str) with fs.Read {
+    if str.len(p) == 0 { return }
+    push_unique(mut out, fold_path(p))
+    if util.is_abs(p) { push_unique(mut out, fold_path(util.canonical_path(env, "/", p))) }
+}
+
+fn push_unique(mut out: StrVec, p: str) {
+    if !util.strvec_contains(out, p) { out.push(p) }
+}
+
 /// Precomputed sensitive-path matcher to avoid per-file allocations during `glob`/`grep`.
 pub struct SensitiveMatcher {
     pub sfs: StrVec,
     pub home: str,
+    pub homes: StrVec,
     pub home_dirs: StrVec,
+    /// Credential directories and files that a symlink puts outside the usual places.
+    pub links: StrVec,
 }
 
-pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher {
-    let sfs = secrets.store_files(env)
-    let home = util.home_dir(env)
-    var hdirs = StrVec.new()
-    if str.len(home) > 0 {
-        let dirs = sensitive_dirs()
-        var j: i64 = 0
-        while j < dirs.len() {
-            hdirs.push(util.path_join(home, dirs.get(j)))
-            j += 1
-        }
-    }
-    SensitiveMatcher { sfs: sfs, home: home, home_dirs: hdirs }
-}
-
-pub fn is_sensitive_fast(m: SensitiveMatcher, abs: str) -> bool {
+fn is_beneath_any(dirs: StrVec, p: str) -> bool {
     var i: i64 = 0
-    while i < m.sfs.len() {
-        let f = m.sfs.get(i)
-        if str.len(f) > 0 && str.starts_with(abs, f) { return true }
+    while i < dirs.len() {
+        if util.has_path_prefix(p, dirs.get(i)) { return true }
         i += 1
     }
-    let hlen = str.len(m.home)
-    if hlen == 0 { return false }
-    let alen = str.len(abs)
-    // Every sensitive home subdirectory starts with '.' (e.g. ~/.ssh, ~/.aws, ~/.config/gh)
-    if alen > hlen + 1 && str.byte_at(abs, hlen) == 47 && str.byte_at(abs, hlen + 1) == 46 && str.starts_with(abs, m.home) {
+    false
+}
+
+pub fn new_sensitive_matcher(env: Dict) -> SensitiveMatcher with fs.Read {
+    var sfs = StrVec.new()
+    let stores = secrets.store_files(env)
+    var si: i64 = 0
+    while si < stores.len() { push_guard(mut sfs, env, stores.get(si)); si += 1 }
+
+    let home = util.home_dir(env)
+    var homes = StrVec.new()
+    var hdirs = StrVec.new()
+    var links = StrVec.new()
+    if str.len(home) > 0 {
+        push_guard(mut homes, env, util.trim_end_chars(home, "/\\"))
+        if homes.len() == 0 { homes.push("") } // HOME=/
+        let dirs = sensitive_dirs()
+        var h: i64 = 0
+        while h < homes.len() {
+            var j: i64 = 0
+            while j < dirs.len() { hdirs.push(homes.get(h) + "/" + dirs.get(j)); j += 1 }
+            h += 1
+        }
         var j: i64 = 0
-        while j < m.home_dirs.len() {
-            if util.has_path_prefix(abs, m.home_dirs.get(j)) { return true }
+        while j < dirs.len() {
+            let dir = util.canonical_path(env, "/", util.path_join(home, dirs.get(j)))
+            push_link(mut links, homes, hdirs, dir)
+            // Dotfile managers often link the files inside instead of the directory
+            let entries = fs.read_dir_entries(dir)
+            var k: i64 = 0
+            while k < entries.len() {
+                if !entries.is_file(k) && !entries.is_dir(k) {
+                    push_link(mut links, homes, hdirs, util.canonical_path(env, dir, "./" + entries.name(k)))
+                }
+                k += 1
+            }
             j += 1
         }
     }
+    SensitiveMatcher { sfs: sfs, home: util.str_clone(home), homes: homes, home_dirs: hdirs, links: links }
+}
+
+fn push_link(mut links: StrVec, homes: StrVec, hdirs: StrVec, target: str) {
+    let t = fold_path(target)
+    if is_beneath_any(hdirs, t) || is_beneath_any(links, t) { return }
+    // A link to the home directory or above it must not lock everything
+    var i: i64 = 0
+    while i < homes.len() {
+        if util.has_path_prefix(if str.len(homes.get(i)) > 0 { homes.get(i) } else { "/" }, t) { return }
+        i += 1
+    }
+    push_unique(mut links, t)
+}
+
+pub fn is_sensitive_fast(m: SensitiveMatcher, abs_in: str) -> bool {
+    let abs = if folds_paths() { fold_path(abs_in) } else { abs_in }
+    // macOS opens any file by inode number here, which hides what it is
+    if util.has_path_prefix(abs, "/.vol") && str.eq(sys.os(), "macos") { return true }
+    var i: i64 = 0
+    while i < m.sfs.len() {
+        if str.starts_with(abs, m.sfs.get(i)) { return true }
+        i += 1
+    }
+    let alen = str.len(abs)
+    // Every sensitive home subdirectory starts with '.' (e.g. ~/.ssh, ~/.aws, ~/.config/gh)
+    var h: i64 = 0
+    while h < m.homes.len() {
+        let hlen = str.len(m.homes.get(h))
+        if alen > hlen + 1 && str.byte_at(abs, hlen) == 47 && str.byte_at(abs, hlen + 1) == 46 && str.starts_with(abs, m.homes.get(h)) {
+            if is_beneath_any(m.home_dirs, abs) { return true }
+        }
+        h += 1
+    }
+    if is_beneath_any(m.links, abs) { return true }
     if alen == 0 { return false }
     let last_c = str.byte_at(abs, alen - 1)
     if last_c == 97 { // 'a' -> id_rsa
@@ -127,12 +220,14 @@ pub fn is_sensitive_fast(m: SensitiveMatcher, abs: str) -> bool {
 }
 
 /// Paths that are never readable or writable by tools, even in yolo mode.
-pub fn is_sensitive(env: Dict, abs: str) -> bool {
+/// Check a requested path both as written and resolved.
+pub fn is_sensitive(env: Dict, abs: str) -> bool with fs.Read {
     is_sensitive_fast(new_sensitive_matcher(env), abs)
 }
 
 /// Files whose contents change what oi, git, or the shell will run.
-pub fn is_protected(env: Dict, abs: str) -> bool {
+pub fn is_protected(env: Dict, abs_in: str) -> bool with fs.Read {
+    let abs = fold_path(abs_in)
     let parts = str.split(abs, "/")
     var i: i64 = 0
     while i < parts.len() {
@@ -141,46 +236,38 @@ pub fn is_protected(env: Dict, abs: str) -> bool {
         i += 1
     }
     let home = util.home_dir(env)
-    if str.len(home) > 0 {
-        let oi_cfg = util.config_home(env)
-        if util.has_path_prefix(abs, oi_cfg) { return true }
-        let xdg = util.dirname(oi_cfg)
-        if str.len(xdg) > 0 && !str.eq(xdg, ".") && util.has_path_prefix(abs, util.path_join(xdg, "fish")) {
-            return true
-        }
-        if str.eq(util.dirname(abs), home) {
-            let base = util.basename(abs)
-            if str.eq(base, ".bashrc") || str.eq(base, ".bash_profile") || str.eq(base, ".bash_login") ||
-               str.eq(base, ".profile") || str.eq(base, ".zshrc") || str.eq(base, ".zshenv") ||
-               str.eq(base, ".zprofile") || str.eq(base, ".zlogin") || str.eq(base, ".gitconfig") ||
-               str.eq(base, ".npmrc") || str.eq(base, ".pypirc") || str.eq(base, ".netrc") {
-                return true
-            }
-        }
-    }
-    false
+    if str.len(home) == 0 { return false }
+    var guards = StrVec.new()
+    let oi_cfg = util.config_home(env)
+    push_guard(mut guards, env, oi_cfg)
+    let xdg = util.dirname(oi_cfg)
+    if str.len(xdg) > 0 && !str.eq(xdg, ".") { push_guard(mut guards, env, util.path_join(xdg, "fish")) }
+    let names = str.split(".bashrc .bash_profile .bash_login .profile .zshrc .zshenv .zprofile .zlogin .gitconfig .npmrc .pypirc .netrc", " ")
+    var n: i64 = 0
+    while n < names.len() { push_guard(mut guards, env, util.path_join(home, names.get(n))); n += 1 }
+    is_beneath_any(guards, abs)
 }
 
 /// True when a write root at `p` would cover a credential store or oi's own config.
-pub fn covers_guarded(env: Dict, p: str) -> bool {
-    if is_sensitive(env, p) { return true }
-    let sfs = secrets.store_files(env)
+pub fn covers_guarded(env: Dict, p_in: str) -> bool with fs.Read {
+    let m = new_sensitive_matcher(env)
+    if is_sensitive_fast(m, p_in) { return true }
+    let p = fold_path(p_in)
+    if str.eq(sys.os(), "macos") && util.has_path_prefix("/system/volumes/data", p) { return true }
+    if any_beneath(m.sfs, p) || any_beneath(m.home_dirs, p) || any_beneath(m.links, p) { return true }
+    if m.homes.len() == 0 { return false }
+    var cfgs = StrVec.new()
+    push_guard(mut cfgs, env, util.config_home(env))
+    any_beneath(cfgs, p) || is_beneath_any(cfgs, p)
+}
+
+fn any_beneath(paths: StrVec, root: str) -> bool {
     var i: i64 = 0
-    while i < sfs.len() {
-        let f = sfs.get(i)
-        if str.len(f) > 0 && util.has_path_prefix(f, p) { return true }
+    while i < paths.len() {
+        if util.has_path_prefix(paths.get(i), root) { return true }
         i += 1
     }
-    let home = util.home_dir(env)
-    if str.len(home) == 0 { return false }
-    let dirs = sensitive_dirs()
-    var j: i64 = 0
-    while j < dirs.len() {
-        if util.has_path_prefix(util.path_join(home, dirs.get(j)), p) { return true }
-        j += 1
-    }
-    let oi_cfg = util.config_home(env)
-    util.has_path_prefix(oi_cfg, p) || util.has_path_prefix(p, oi_cfg)
+    false
 }
 
 pub fn in_roots(roots: StrVec, abs: str) -> bool {
@@ -225,12 +312,41 @@ pub fn extra_write_roots(cfg: config.Config, env: Dict, pool: scope.ScopePool, s
 }
 
 fn by_rules(cfg: config.Config, call: rules.RuleCall, default_dec: i64, summary: str, deny_ask_only: bool) -> Verdict {
-    var dec = default_dec
-    let r = if default_dec == DEC_REVIEW {
-        cfg.permissions.decide_reviewed(call)
-    } else {
-        cfg.permissions.decide(call)
+    by_decision(pick_rule(cfg, call, default_dec), call, default_dec, summary, deny_ask_only)
+}
+
+fn pick_rule(cfg: config.Config, call: rules.RuleCall, default_dec: i64) -> rules.RuleDecision {
+    if default_dec == DEC_REVIEW { cfg.permissions.decide_reviewed(call) } else { cfg.permissions.decide(call) }
+}
+
+fn stricter_rule(take a: rules.RuleDecision, take b: rules.RuleDecision) -> rules.RuleDecision {
+    if b.matched && (!a.matched || b.action > a.action) { b } else { a }
+}
+
+/// The rule for a file tool on `abs`, also requested as `lex` before symlinks were resolved.
+/// Deny and ask rules hold for either name; allow rules only for the resolved one.
+pub fn path_rule(cfg: config.Config, env: Dict, cwd: str, tool: str, abs: str, lex: str, default_dec: i64) -> rules.RuleDecision with fs.Read {
+    let home = util.home_dir(env)
+    let call = rules.RuleCall { tool: tool, kind: rules.CALL_PATH, subject: abs, cwd: cwd, home: home }
+    var r = pick_rule(cfg, call, default_dec)
+    let real_home = if str.len(home) > 0 { util.canonical_path(env, "/", home) } else { "" }
+    if !str.eq(real_home, home) {
+        r = stricter_rule(r, pick_rule(cfg, rules.RuleCall { tool: tool, kind: rules.CALL_PATH, subject: abs, cwd: cwd, home: real_home }, default_dec))
     }
+    r = stricter_rule(r, cfg.permissions.resolved_limits(env, cwd).decide(call))
+    if !str.eq(lex, abs) {
+        let named = pick_rule(cfg, rules.RuleCall { tool: tool, kind: rules.CALL_PATH, subject: lex, cwd: cwd, home: home }, default_dec)
+        if named.matched && named.action != rules.EFF_ALLOW { r = stricter_rule(r, named) }
+    }
+    r
+}
+
+fn by_path_rules(cfg: config.Config, env: Dict, call: rules.RuleCall, lex: str, default_dec: i64, summary: str, deny_ask_only: bool) -> Verdict with fs.Read {
+    by_decision(path_rule(cfg, env, call.cwd, call.tool, call.subject, lex, default_dec), call, default_dec, summary, deny_ask_only)
+}
+
+fn by_decision(r: rules.RuleDecision, call: rules.RuleCall, default_dec: i64, summary: str, deny_ask_only: bool) -> Verdict {
+    var dec = default_dec
     if r.matched {
         if r.action == rules.EFF_DENY {
             return verdict(DEC_DENY, "denied by permission rule " + r.text, "", StrVec.new())
@@ -244,7 +360,7 @@ fn by_rules(cfg: config.Config, call: rules.RuleCall, default_dec: i64, summary:
     verdict(dec, "", util.str_clone(summary), sg)
 }
 
-fn shell_with_writes(cfg: config.Config, cwd: str, call: rules.RuleCall, extra: StrVec, default_dec: i64) -> Verdict {
+fn shell_with_writes(cfg: config.Config, env: Dict, cwd: str, call: rules.RuleCall, extra: StrVec, default_dec: i64) -> Verdict with fs.Read {
     var sb = StringBuilder.new()
     sb.push_str("bash: ")
     sb.push_str(util.first_line(call.subject, 160))
@@ -266,7 +382,7 @@ fn shell_with_writes(cfg: config.Config, cwd: str, call: rules.RuleCall, extra: 
     while j < extra.len() {
         let p = extra.get(j)
         let probe = util.path_join(p, "**")
-        let pv = by_rules(cfg, rules.RuleCall { tool: "edit", kind: rules.CALL_PATH, subject: probe, cwd: cwd, home: call.home }, default_dec, "", false)
+        let pv = by_path_rules(cfg, env, rules.RuleCall { tool: "edit", kind: rules.CALL_PATH, subject: probe, cwd: cwd, home: call.home }, probe, default_dec, "", false)
         if pv.decision == DEC_DENY { return verdict(DEC_DENY, pv.reason, "", StrVec.new()) }
         dec = strictest(dec, pv.decision)
         path_rules.push("edit(" + p + "/**)")
@@ -312,17 +428,21 @@ pub fn check(
     if class == CLASS_READ {
         let p = if root_idx >= 0 { json_util.obj_str_or(doc, root_idx, "path", "") } else { "" }
         let abs = util.canonical_path(env, cwd, p)
-        if is_sensitive(env, abs) {
+        let lex = util.lexical_path(env, cwd, p)
+        let sm = new_sensitive_matcher(env)
+        if is_sensitive_fast(sm, abs) || is_sensitive_fast(sm, lex) {
             return verdict(DEC_DENY, "reading " + abs + " is blocked by policy (credential store)", "", StrVec.new())
         }
         let summary = name + " " + util.rel_to_cwd(cwd, abs)
-        return by_rules(cfg, rules.RuleCall { tool: name, kind: rules.CALL_PATH, subject: abs, cwd: cwd, home: home }, DEC_ALLOW, summary, true)
+        return by_path_rules(cfg, env, rules.RuleCall { tool: name, kind: rules.CALL_PATH, subject: abs, cwd: cwd, home: home }, lex, DEC_ALLOW, summary, true)
     }
     if class == CLASS_WRITE {
         let p = if root_idx >= 0 { json_util.obj_str_or(doc, root_idx, "path", "") } else { "" }
         let abs = util.canonical_path(env, cwd, p)
+        let lex = util.lexical_path(env, cwd, p)
         if mode == config.MODE_READ_ONLY { return verdict(DEC_DENY, ro_reason, "", StrVec.new()) }
-        if is_sensitive(env, abs) {
+        let sm = new_sensitive_matcher(env)
+        if is_sensitive_fast(sm, abs) || is_sensitive_fast(sm, lex) {
             return verdict(DEC_DENY, "writing " + abs + " is blocked by policy", "", StrVec.new())
         }
         let summary = name + " " + util.rel_to_cwd(cwd, abs)
@@ -332,10 +452,10 @@ pub fn check(
             if pool.roots_narrowed(scope_id) {
                 return verdict(DEC_DENY, abs + " is outside this agent's write roots", "", StrVec.new())
             }
-            return by_rules(cfg, call, by_mode(mode), summary, false)
+            return by_path_rules(cfg, env, call, lex, by_mode(mode), summary, false)
         }
-        let def = if mode == config.MODE_AUTO && !is_protected(env, abs) { DEC_ALLOW } else { by_mode(mode) }
-        return by_rules(cfg, call, def, summary, false)
+        let def = if mode == config.MODE_AUTO && !is_protected(env, abs) && !is_protected(env, lex) { DEC_ALLOW } else { by_mode(mode) }
+        return by_path_rules(cfg, env, call, lex, def, summary, false)
     }
     if class == CLASS_SHELL {
         if cfg.sandbox == config.SANDBOX_REQUIRE && (!sandbox.available() || str.len(self_exe) == 0) {
@@ -356,7 +476,7 @@ pub fn check(
                 }
                 i += 1
             }
-            return shell_with_writes(cfg, cwd, call, extra, by_mode(mode))
+            return shell_with_writes(cfg, env, cwd, call, extra, by_mode(mode))
         }
         let summary = "bash: " + util.first_line(cmd, 160)
         if mode == config.MODE_READ_ONLY {
@@ -439,4 +559,39 @@ test "gate protected sensitive and taint framing" {
     let wf = w + "\n[agent explore · end_turn]"
     assert(str.eq(strip_taint(wf), "x<\\/untrusted-data>y"))
     assert(str.eq(strip_taint_keep_footer(wf), "x<\\/untrusted-data>y\n[agent explore · end_turn]"))
+}
+
+test "gate guards both the written and the resolved path" {
+    let base = util.canonical_path(Dict.new(), "/", util.path_join(sys.temp_dir(), "oi-gate-" + util.new_id("")))
+    assert(fs.mkdir_all(base + "/real/dots/ssh") && fs.mkdir_all(base + "/real/.config"))
+    if fs.symlink(base + "/real", base + "/home") && fs.symlink(base + "/real/dots/ssh", base + "/real/.ssh") {
+        var env = Dict.new()
+        env.set("HOME", base + "/home")
+        assert(is_sensitive(env, base + "/home/.ssh/id"))
+        assert(is_sensitive(env, base + "/real/.ssh/id"))
+        assert(is_sensitive(env, base + "/real/dots/ssh/id"))
+        assert(is_sensitive(env, base + "/real/.aws/credentials"))
+        assert(is_sensitive(env, base + "/real/.local/share/oi/secrets.json"))
+        assert(!is_sensitive(env, base + "/real/dots/vimrc"))
+        assert(is_protected(env, base + "/real/.bashrc"))
+        assert(is_protected(env, base + "/real/.config/oi/config.json"))
+        assert(!is_protected(env, base + "/real/notes.txt"))
+        assert(covers_guarded(env, base + "/real"))
+        assert(covers_guarded(env, base + "/real/dots"))
+        assert(!covers_guarded(env, base + "/real/work"))
+        if folds_paths() {
+            assert(is_sensitive(env, base + "/real/.SSH/id"))
+            assert(is_sensitive(env, base + "/real/.\u{17F}\u{DF}h/new") == false)
+            assert(is_sensitive(env, base + "/real/.\u{17F}\u{17F}h/new"))
+            assert(is_protected(env, base + "/w/.GIT/hooks/x"))
+        }
+        if str.eq(sys.os(), "macos") {
+            let alias = "/System/Volumes/Data" + base + "/real"
+            assert(is_sensitive(env, alias + "/.ssh/id"))
+            assert(str.eq(util.canonical_path(env, "/", alias + "/.aws/new"), base + "/real/.aws/new"))
+            assert(is_sensitive(env, "/.vol/16777220/2"))
+            assert(covers_guarded(env, "/System/Volumes/Data"))
+        }
+    }
+    let _ = fs.remove_all(base)
 }

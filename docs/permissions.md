@@ -67,7 +67,7 @@ A rule is `tool` or `tool(pattern)`. The tool name may use `*`.
 - **Files:** `read(...)`, `write(...)` and `edit(...)` take path globs. `edit` covers `write`; `read` covers `grep` and `glob`.
 - **Web:** `web_fetch(domain:host)` matches the host and its subdomains.
 
-Deny beats ask, and ask beats allow. Rules never loosen `read-only` mode, a sub-agent's own write roots or the sandbox. A file rule outside the workspace, like `edit(~/Downloads/**)`, covers `write` and `edit` there and `bash` calls that list the directory in `write_paths`.
+Deny beats ask, and ask beats allow. Rules never loosen `read-only` mode, a sub-agent's own write roots or the sandbox. Deny and ask rules also cover the place a symlink in their path leads to; allow rules don't. A file rule outside the workspace, like `edit(~/Downloads/**)`, covers `write` and `edit` there and `bash` calls that list the directory in `write_paths`.
 
 In auto mode, rules apply before the reviewer: a deny rule blocks, an ask rule asks you, and an allow rule skips the review. Allow rules that would let any program run don't skip it: `bash`, `bash(*)`, an interpreter or wrapper with a wildcard (`bash(python *)`, `bash(timeout *)`), or a script runner (`bash(npm run *)`).
 
