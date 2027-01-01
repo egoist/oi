@@ -227,16 +227,32 @@ pub fn human_duration(ms_in: i64) -> str {
 
 // ---- paths & environment ---------------------------------------------------
 
+pub fn is_win_drive(p: str) -> bool {
+    str.len(p) >= 2 && is_ascii_alpha(str.byte_at(p, 0)) && str.byte_at(p, 1) == 58
+}
+
+fn is_sep(c: i64) -> bool {
+    c == 47 || (c == 92 && str.eq(sys.os(), "windows"))
+}
+
 pub fn is_abs(p: str) -> bool {
-    str.len(p) > 0 && str.byte_at(p, 0) == 47
+    let n = str.len(p)
+    if n == 0 { return false }
+    if str.byte_at(p, 0) == 47 { return true }
+    if str.eq(sys.os(), "windows") {
+        if str.byte_at(p, 0) == 92 { return true }
+        if n >= 3 && is_win_drive(p) && (str.byte_at(p, 2) == 47 || str.byte_at(p, 2) == 92) { return true }
+    }
+    false
 }
 
 pub fn path_join(a: str, b: str) -> str {
     if str.len(a) == 0 { return str_clone(b) }
     if str.len(b) == 0 { return str_clone(a) }
     if is_abs(b) { return str_clone(b) }
-    let a_trim = trim_end_chars(a, "/")
-    let b_trim = trim_start_chars(b, "/")
+    let seps = if str.eq(sys.os(), "windows") { "/\\" } else { "/" }
+    let a_trim = trim_end_chars(a, seps)
+    let b_trim = trim_start_chars(b, seps)
     if str.len(a_trim) == 0 { return "/" + b_trim }
     if str.len(b_trim) == 0 { return a_trim }
     a_trim + "/" + b_trim
@@ -249,24 +265,37 @@ pub fn path_join3(a: str, b: str, c: str) -> str {
 pub fn dirname(p: str) -> str {
     let n = str.len(p)
     if n == 0 { return "." }
+    let win = str.eq(sys.os(), "windows")
     var end = n
-    while end > 1 && str.byte_at(p, end - 1) == 47 { end -= 1 }
-    if end == 1 && str.byte_at(p, 0) == 47 { return "/" }
+    while end > 1 && is_sep(str.byte_at(p, end - 1)) { end -= 1 }
+    if end == 1 && is_sep(str.byte_at(p, 0)) { return "/" }
+    if win && end == 2 && is_win_drive(p) { return str.slice(p, 0, 2) + "/" }
     let sub = str.slice(p, 0, end)
-    let slash = str.rfind(sub, "/")
+    var slash = str.rfind(sub, "/")
+    if win {
+        let bs = str.rfind(sub, "\\")
+        if bs > slash { slash = bs }
+    }
     if slash < 0 { return "." }
     if slash == 0 { return "/" }
+    if win && slash == 2 && is_win_drive(sub) { return str.slice(sub, 0, 3) }
     str.slice(sub, 0, slash)
 }
 
 pub fn basename(p: str) -> str {
     let n = str.len(p)
     if n == 0 { return "" }
+    let win = str.eq(sys.os(), "windows")
     var end = n
-    while end > 1 && str.byte_at(p, end - 1) == 47 { end -= 1 }
-    if end == 1 && str.byte_at(p, 0) == 47 { return "/" }
+    while end > 1 && is_sep(str.byte_at(p, end - 1)) { end -= 1 }
+    if end == 1 && is_sep(str.byte_at(p, 0)) { return "/" }
+    if win && end == 2 && is_win_drive(p) { return "" }
     let sub = str.slice(p, 0, end)
-    let slash = str.rfind(sub, "/")
+    var slash = str.rfind(sub, "/")
+    if win {
+        let bs = str.rfind(sub, "\\")
+        if bs > slash { slash = bs }
+    }
     if slash < 0 { return sub }
     str.slice(sub, slash + 1, str.len(sub))
 }
@@ -280,9 +309,26 @@ pub fn extension(p: str) -> str {
 
 /// Pure lexical path normalization (resolves `.` and `..` without touching disk).
 pub fn resolve_path(base: str, p: str) -> str {
-    let full = if is_abs(p) { p } else { path_join(base, p) }
-    let abs_flag = is_abs(full)
-    let parts = str.split(full, "/")
+    let win = str.eq(sys.os(), "windows")
+    var full = if is_abs(p) { p } else { path_join(base, p) }
+    if win { full = str.replace_all(full, "\\", "/") }
+    var prefix = ""
+    var rest = full
+    var abs_flag = false
+    if win && str.len(full) >= 3 && is_win_drive(full) && str.byte_at(full, 2) == 47 {
+        prefix = str.slice(full, 0, 3)
+        rest = str.slice(full, 3, str.len(full))
+        abs_flag = true
+    } else if win && str.starts_with(full, "//") {
+        prefix = "//"
+        rest = str.slice(full, 2, str.len(full))
+        abs_flag = true
+    } else if str.len(full) > 0 && str.byte_at(full, 0) == 47 {
+        prefix = "/"
+        rest = str.slice(full, 1, str.len(full))
+        abs_flag = true
+    }
+    let parts = str.split(rest, "/")
     var stack = StrVec.new()
     var i: i64 = 0
     while i < parts.len() {
@@ -304,7 +350,7 @@ pub fn resolve_path(base: str, p: str) -> str {
         i += 1
     }
     var sb = StringBuilder.new()
-    if abs_flag { sb.push_byte(47) }
+    sb.push_str(prefix)
     var j: i64 = 0
     while j < stack.len() {
         if j > 0 { sb.push_byte(47) }
@@ -313,21 +359,35 @@ pub fn resolve_path(base: str, p: str) -> str {
     }
     let out = sb.finish()
     if str.len(out) == 0 {
-        return if abs_flag { "/" } else { "." }
+        return if abs_flag { prefix } else { "." }
     }
     out
 }
 
 /// True when `p` is `root` or lies beneath it.
-pub fn has_path_prefix(p: str, root_in: str) -> bool {
-    if str.eq(p, root_in) { return true }
-    var root = root_in
+pub fn has_path_prefix(p_in: str, root_in: str) -> bool {
+    let win = str.eq(sys.os(), "windows")
+    let p = if win { str.replace_all(p_in, "\\", "/") } else { p_in }
+    var root = if win { str.replace_all(root_in, "\\", "/") } else { root_in }
+    if win {
+        if eq_ignore_ascii_case(p, root) { return true }
+    } else if str.eq(p, root) {
+        return true
+    }
     let rn = str.len(root)
     if rn == 1 && str.byte_at(root, 0) == 47 {
         return str.len(p) > 0 && str.byte_at(p, 0) == 47
     }
+    if win && rn == 3 && is_win_drive(root) && str.byte_at(root, 2) == 47 {
+        return starts_with_ignore_ascii_case(p, root)
+    }
     if rn > 1 && str.byte_at(root, rn - 1) == 47 {
         root = str.slice(root, 0, rn - 1)
+    }
+    if win {
+        if eq_ignore_ascii_case(p, root) { return true }
+        let n = str.len(root)
+        return str.len(p) > n && starts_with_ignore_ascii_case(p, root) && str.byte_at(p, n) == 47
     }
     if str.eq(p, root) { return true }
     let n = str.len(root)
@@ -370,6 +430,15 @@ pub fn canonical_path(env: Dict, cwd: str, p_in: str) -> str with fs.Read {
 
 pub fn env_get(env: Dict, name: str) -> str {
     if env.contains(name) { return env.get(name) }
+    if str.eq(sys.os(), "windows") {
+        let keys = env.keys()
+        var i: i64 = 0
+        while i < keys.len() {
+            let k = keys.get(i)
+            if eq_ignore_ascii_case(k, name) { return env.get(k) }
+            i += 1
+        }
+    }
     ""
 }
 
@@ -400,6 +469,14 @@ pub fn data_home(env: Dict) -> str {
 pub fn temp_dir(env: Dict) -> str {
     let t = env_get(env, "TMPDIR")
     if str.len(t) > 0 { return t }
+    if str.eq(sys.os(), "windows") {
+        let wt = env_get(env, "TEMP")
+        if str.len(wt) > 0 { return wt }
+        let wt2 = env_get(env, "TMP")
+        if str.len(wt2) > 0 { return wt2 }
+        let st = sys.temp_dir()
+        if str.len(st) > 0 { return st }
+    }
     "/tmp"
 }
 
