@@ -1602,6 +1602,12 @@ check "web_search queries the configured backend and filters domains" 'sed -n 2p
 out=$(SCRIPT=wf2 run "$W" --yolo --no-net -p "fetch" 2>&1)
 check "web tools are off with --no-net" 'grep -q "network access is off" <<<"$out" || sed -n 2p "$T/wf2.rec" | grep -q "network access is off"' "$out"
 
+section "CLI · oi update"
+out=$(OI_RELEASES_URL="http://127.0.0.1:$WP/releases" timeout 60 "$OI" update --check 2>&1); rc=$?
+check "update follows the release download's redirects" '[ $rc -eq 0 ] && grep -q "9\.8\.7" <<<"$out"' "$out"
+out=$(OI_RELEASES_URL="http://127.0.0.1:$WP/loop" timeout 60 "$OI" update --check 2>&1); rc=$?
+check "update gives up on a redirect loop" '[ $rc -eq 1 ] && grep -q "too many redirects" <<<"$out"' "$out"
+
 section "Plugins · fetch, model calls and sub-agents"
 mkdir -p "$W/plug" "$T/config-net/oi"
 cat > "$W/plug/net.js" <<'EOF'

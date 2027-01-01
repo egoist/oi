@@ -11,9 +11,11 @@ use version
 use config
 use scope
 use transport
+use html
 
 const DEFAULT_RELEASES_URL: str = "https://github.com/egoist/oi/releases"
 const INTERVAL_S: i64 = 24 * 3600
+const MAX_REDIRECTS: i64 = 5
 
 pub fn asset_name() -> str {
     let os = sys.os()
@@ -89,13 +91,33 @@ struct FetchStr {
     raw: Bytes,
 }
 
+fn fetch_err(url: str, why: str) -> FetchStr {
+    FetchStr { ok: false, err: url + ": " + why, body: "", raw: Bytes.new() }
+}
+
+fn is_https(url: str) -> bool { str.starts_with(str.to_lower(url), "https://") }
+
+/// GETs `url`, following redirects: GitHub sends every release download to a CDN.
+/// Errors name `url`, not the hop that failed, whose signed query is long and meaningless.
 fn http_get(env: Dict, url: str) -> FetchStr with fs.Read {
     let pool = scope.ScopePool.new()
     let cancel = scope.CancelToken.new(pool.kernel_cancel.clone())
-    let r = transport.fetch(env, "GET", url, "", "", "User-Agent: oi/" + version.VERSION + "\n", 30000, 128 * 1024 * 1024, cancel)
-    if !r.ok { return FetchStr { ok: false, err: url + ": " + r.err, body: "", raw: Bytes.new() } }
-    if r.status != 200 { return FetchStr { ok: false, err: url + ": HTTP " + str.from_i64(r.status), body: "", raw: Bytes.new() } }
-    FetchStr { ok: true, err: "", body: r.body_str, raw: r.body }
+    var cur = util.str_clone(url)
+    var hops: i64 = 0
+    while true {
+        let r = transport.fetch(env, "GET", cur, "", "", "User-Agent: oi/" + version.VERSION + "\n", 30000, 128 * 1024 * 1024, cancel)
+        if !r.ok { return fetch_err(url, r.err) }
+        if r.status == 200 { return FetchStr { ok: true, err: "", body: r.body_str, raw: r.body } }
+        let redirect = r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308
+        if !redirect || str.len(r.location) == 0 { return fetch_err(url, "HTTP " + str.from_i64(r.status)) }
+        if hops >= MAX_REDIRECTS { return fetch_err(url, "too many redirects") }
+        let next = html.resolve_url(cur, r.location)
+        // checksums.txt is only as trustworthy as the connection it came over
+        if is_https(cur) && !is_https(next) { return fetch_err(url, "refusing a redirect from https to an insecure URL") }
+        cur = next
+        hops += 1
+    }
+    fetch_err(url, "too many redirects")
 }
 
 fn latest_version(env: Dict) -> FetchStr with fs.Read {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A local web server for the web_fetch / web_search tests: an HTML page,
-a redirect, a PNG, plain text, and a SearXNG-style /search JSON endpoint.
+redirects, a PNG, plain text, and a SearXNG-style /search JSON endpoint,
+plus release downloads for `oi update`.
 Prints its port on stdout, then serves until killed."""
 import base64, http.server, json, socketserver, sys, urllib.parse
 
@@ -28,6 +29,15 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, "text/html; charset=utf-8", PAGE)
         if u.path == "/moved":
             return self.send(302, "text/plain", b"", [("location", "/page")])
+        # releases, sent on twice like GitHub's: to the tag, then to a CDN
+        if u.path == "/releases/latest/download/latest.json":
+            return self.send(302, "text/html", b"", [("location", "/releases/download/v9.8.7/latest.json")])
+        if u.path == "/releases/download/v9.8.7/latest.json":
+            return self.send(302, "text/html", b"", [("location", "http://%s/cdn/latest?sig=a%%2Bb" % self.headers["host"])])
+        if u.path == "/cdn/latest" and u.query == "sig=a%2Bb":
+            return self.send(200, "application/octet-stream", b'{"version":"9.8.7"}')
+        if u.path == "/loop/latest/download/latest.json":
+            return self.send(302, "text/html", b"", [("location", self.path)])
         if u.path == "/logo.png":
             return self.send(200, "image/png", PNG)
         if u.path == "/echo-auth":
