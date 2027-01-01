@@ -87,7 +87,8 @@ EOF
 
 section "Subscriptions · ChatGPT and Grok logins against a local stand-in"
 WS="$T/ws"; mkdir -p "$WS/.oi"
-SPORT=$((40000 + RANDOM % 20000)); SLOG="$T/sub.log"; SKC="$T/sub-keychain.json"
+# test ports stay below 32768, where outgoing connections start
+SPORT=$((20000 + RANDOM % 12000)); SLOG="$T/sub.log"; SKC="$T/sub-keychain.json"
 python3 -I "$ROOT/tests/fixtures/fake_subscription.py" $SPORT "$SLOG" 2>/dev/null & SFAKE=$!
 for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$SPORT/" 2>/dev/null && break; sleep 0.1; done
 cat > "$WS/.oi/config.json" <<EOF
@@ -145,7 +146,7 @@ kill $SFAKE 2>/dev/null
 
 section "Providers · four wire APIs against a local stand-in"
 WA="$T/wa"; mkdir -p "$WA/.oi"; echo hello > "$WA/data.txt"
-APORT=$((40000 + RANDOM % 20000))
+APORT=$((20000 + RANDOM % 12000))
 python3 -I "$ROOT/tests/fixtures/fake_llm.py" $APORT "$T/fake.log" 2>/dev/null & FAKE=$!
 for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$APORT/" 2>/dev/null && break; sleep 0.1; done
 # no title requests: these checks count the requests the stand-in sees
@@ -725,7 +726,7 @@ mock s6 <<'EOF'
 {"text":"slow one","delay_ms":900}
 {"text":"slow two","delay_ms":900}
 EOF
-PORT=$((40000 + RANDOM % 20000))
+PORT=$((20000 + RANDOM % 12000))
 (cd "$W" && OI_MOCK_SCRIPT="$T/s6.jsonl" OI_SERVE_TOKEN=e2etoken timeout 40 "$OI" --yolo serve --port $PORT --web > "$T/serve.log" 2>&1) &
 SERVE=$!
 for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
@@ -1124,7 +1125,7 @@ fi
 
 section "MCP · streamable HTTP, OAuth, resources and prompts"
 W="$T/w-mcp-http"; mkdir -p "$W/.oi"
-HPORT=$((40000 + RANDOM % 20000))
+HPORT=$((20000 + RANDOM % 12000))
 HLOG="$T/mcp_http.log"; : > "$HLOG"
 python3 -I "$ROOT/tests/fixtures/mcp_http.py" $HPORT "$HLOG" k-e2e-http-0123456789 2>"$T/mcp_http.err" & HFAKE=$!
 for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$HPORT/" 2>/dev/null && break; sleep 0.1; done
@@ -1211,7 +1212,7 @@ kill $HFAKE 2>/dev/null; unset OI_KEYCHAIN_FILE
 # ---------------------------------------------------------------------------
 section "MCP · 2026-07-28 (stateless, headers, MRTR, tasks, caching, subscriptions, OAuth)"
 W="$T/w-mcp-2026"; mkdir -p "$W/.oi"
-M26PORT=$((40000 + RANDOM % 20000))
+M26PORT=$((20000 + RANDOM % 12000))
 M26LOG="$T/mcp_2026.log"; : > "$M26LOG"
 python3 -I "$ROOT/tests/fixtures/mcp_2026_http.py" $M26PORT "$M26LOG" 2>"$T/mcp_2026.err" & M26FAKE=$!
 for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$M26PORT/" 2>/dev/null && break; sleep 0.1; done
@@ -1644,7 +1645,7 @@ mock a2 <<'EOF'
 {"text":"seen over http"}
 {"text":"files seen over http"}
 EOF
-PORT=$((40000 + RANDOM % 20000))
+PORT=$((20000 + RANDOM % 12000))
 (cd "$W" && OI_MOCK_SCRIPT="$T/a2.jsonl" OI_MOCK_RECORD="$T/a2.rec" OI_SERVE_TOKEN=e2etoken timeout 30 "$OI" --yolo serve --port $PORT > "$T/serve2.log" 2>&1) &
 SERVE=$!
 for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
