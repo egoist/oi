@@ -20,7 +20,7 @@ Or with [mise](https://mise.jdx.dev):
 mise use -g github:egoist/oi
 ```
 
-oi updates itself once a day in the background. Run `oi update` to update now, or set `"auto_update": false` to turn it off.
+oi updates itself once a day in the background. Run `oi update` to update now, or set `"auto_update": false` to turn it off. If mise installed oi, both update it through mise (`mise upgrade --global`), so they follow your mise config, including a pinned version or `minimum_release_age`.
 
 ## First run
 

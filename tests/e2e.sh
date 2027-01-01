@@ -1607,6 +1607,32 @@ out=$(OI_RELEASES_URL="http://127.0.0.1:$WP/releases" timeout 60 "$OI" update --
 check "update follows the release download's redirects" '[ $rc -eq 0 ] && grep -q "9\.8\.7" <<<"$out"' "$out"
 out=$(OI_RELEASES_URL="http://127.0.0.1:$WP/loop" timeout 60 "$OI" update --check 2>&1); rc=$?
 check "update gives up on a redirect loop" '[ $rc -eq 1 ] && grep -q "too many redirects" <<<"$out"' "$out"
+# a mise install: mise does the updating, and its version directory keeps the version it names
+MI="$T/mise/installs/github-egoist-oi"; mkdir -p "$MI/1.0.0" "$T/mise/bin" "$T/mise/data"
+cp "$OI" "$MI/1.0.0/oi"; printf 'short = "github:egoist/oi"\n' > "$MI/.mise.backend.toml"
+cat > "$T/mise/bin/mise" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$MISE_LOG"
+case "$1" in
+  outdated) printf '%s\n' "$MISE_OUTDATED" ;;
+  upgrade) exit "${MISE_UPGRADE_RC:-0}" ;;
+esac
+EOF
+chmod +x "$T/mise/bin/mise"
+NEWER='{"github:egoist/oi":{"name":"github:egoist/oi","requested":"latest","current":"1.0.0","bump":null,"latest":"9.8.6"}}'
+mup() { : > "$T/mise/log"; PATH="$T/mise/bin:$PATH" MISE_LOG="$T/mise/log" OI_RELEASES_URL="http://127.0.0.1:$WP/releases" timeout 60 "$MI/1.0.0/oi" "$@" 2>&1; }
+out=$(MISE_OUTDATED=$NEWER mup update --check); rc=$?
+check "update --check asks mise about a mise install" '[ $rc -eq 0 ] && grep -q "9\.8\.6 is available" <<<"$out" && [ "$(cat "$T/mise/log")" = "outdated --global github:egoist/oi --json" ]' "$out"
+out=$(MISE_OUTDATED=$NEWER mup update); rc=$?
+check "update upgrades a mise install with mise, not by writing over it" '[ $rc -eq 0 ] && grep -q "updated to 9\.8\.6" <<<"$out" && [ "$(tail -1 "$T/mise/log")" = "upgrade --global github:egoist/oi" ] && cmp -s "$OI" "$MI/1.0.0/oi"' "$out"
+out=$(MISE_OUTDATED=$NEWER MISE_UPGRADE_RC=3 mup update); rc=$?
+check "update reports a failed mise upgrade" '[ $rc -eq 1 ] && grep -q "exit code 3" <<<"$out"' "$out"
+out=$(MISE_OUTDATED='{}' mup update); rc=$?
+check "update says when mise does not offer a release" '[ $rc -eq 0 ] && grep -q "9\.8\.7 is released.*mise does not offer it" <<<"$out" && ! grep -q upgrade "$T/mise/log"' "$out"
+out=$(MISE_OUTDATED=$NEWER mup __update "$T/mise/data"); rc=$?
+check "the background update goes through mise too" '[ $rc -eq 0 ] && grep -q "updated to 9\.8\.6" "$T/mise/data/update-note" && [ "$(tail -1 "$T/mise/log")" = "upgrade --global github:egoist/oi" ] && cmp -s "$OI" "$MI/1.0.0/oi"' "$out"
+out=$(PATH=/nonexistent "$MI/1.0.0/oi" update 2>&1); rc=$?
+check "update without mise on PATH leaves a mise install alone" '[ $rc -eq 1 ] && grep -q "mise is not on PATH" <<<"$out" && cmp -s "$OI" "$MI/1.0.0/oi"' "$out"
 
 section "Plugins · fetch, model calls and sub-agents"
 mkdir -p "$W/plug" "$T/config-net/oi"

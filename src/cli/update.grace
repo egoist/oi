@@ -4,6 +4,7 @@ use std.str
 use std.fs
 use std.sys
 use std.json
+use std.toml
 use std.crypto
 use std.collections.{Dict}
 use util
@@ -159,6 +160,114 @@ fn install_version(env: Dict, ver: str) -> str with fs.Read + fs.Write {
     ""
 }
 
+/// The `key` of the mise receipt at `path`, or "". A receipt with a `dir` must name `dir`.
+fn receipt_tool(path: str, key: str, dir: str) -> str with fs.Read {
+    if !fs.is_file(path) { return "" }
+    let doc = toml.parse(fs.read_text(path))
+    if !doc.is_valid() { return "" }
+    if str.len(dir) > 0 && !str.eq(doc.get_str("dir"), dir) { return "" }
+    doc.get_str(key)
+}
+
+/// The name mise knows the binary at `exe` by, or "" when mise did not install it. Overwriting
+/// a mise install leaves one version in another's directory, so those update through mise. The
+/// lookup is https://mise.jdx.dev/dev-tools/self-updating-tools.html; not by environment
+/// variables, which every program started under mise inherits.
+fn mise_tool(exe: str) -> str with fs.Read {
+    if str.len(exe) == 0 { return "" }
+    var dir = util.dirname(exe)
+    while true {
+        let parent = util.dirname(dir)
+        if str.eq(parent, dir) { return "" }
+        let name = util.basename(dir)
+        var tool = receipt_tool(util.path_join(dir, ".mise-install.toml"), "requested_as", name)
+        if str.len(tool) == 0 { tool = receipt_tool(util.path_join3(parent, ".mise-receipts", name), "requested_as", name) }
+        if str.len(tool) == 0 { tool = receipt_tool(util.path_join(dir, ".mise.backend.toml"), "short", "") }
+        if str.len(tool) > 0 { return tool }
+        dir = parent
+    }
+    ""
+}
+
+fn mise_command(verb: str, tool: str) -> sys.Command {
+    var cmd = sys.Command.new("mise")
+    cmd.arg(verb)
+    cmd.arg("--global")
+    cmd.arg(tool)
+    cmd.stdin(sys.STDIO_NULL)
+    cmd
+}
+
+fn mise_failed(verb: str, tool: str, code: i64) -> str {
+    "`mise " + verb + " --global " + tool + "` failed (exit code " + str.from_i64(code) + ")"
+}
+
+/// The version mise would update `tool` to; "" when it has none to offer.
+fn mise_latest(tool: str) -> FetchStr {
+    if str.len(sys.find_in_path("mise")) == 0 {
+        return FetchStr { ok: false, err: "mise installed this oi, but mise is not on PATH", body: "", raw: Bytes.new() }
+    }
+    var cmd = mise_command("outdated", tool)
+    cmd.arg("--json")
+    cmd.stdout(sys.STDIO_PIPE)
+    var child = cmd.spawn()
+    if !child.is_valid() { return FetchStr { ok: false, err: "cannot run mise", body: "", raw: Bytes.new() } }
+    var out = Bytes.new()
+    while true {
+        let chunk = child.read_stdout(8192)
+        if chunk.len() == 0 { break }
+        out.push_bytes(chunk)
+    }
+    let code = child.wait()
+    child.close_pipes()
+    if code != 0 { return FetchStr { ok: false, err: mise_failed("outdated", tool, code), body: "", raw: Bytes.new() } }
+    let doc = json.parse(out.to_str())
+    if !doc.is_valid() { return FetchStr { ok: false, err: "cannot read the output of `mise outdated`", body: "", raw: Bytes.new() } }
+    let keys: StrVec = doc.keys()
+    let latest = if keys.len() > 0 { doc.obj_get_str(doc.obj_find(0, keys.get(0)), "latest") } else { "" }
+    FetchStr { ok: true, err: "", body: latest, raw: Bytes.new() }
+}
+
+fn mise_upgrade(tool: str) -> str {
+    var cmd = mise_command("upgrade", tool)
+    var child = cmd.spawn()
+    if !child.is_valid() { return "cannot run mise" }
+    let code = child.wait()
+    if code != 0 { return mise_failed("upgrade", tool, code) }
+    ""
+}
+
+@cold
+fn mise_update(env: Dict, tool: str, check_only: bool) -> i64 with fs.Read {
+    let lat = mise_latest(tool)
+    if !lat.ok {
+        eprintln("oi update: " + lat.err)
+        return 1
+    }
+    if str.len(lat.body) == 0 {
+        // mise does not say why it has nothing to offer
+        let released = latest_version(env)
+        if released.ok && version_newer(released.body, version.VERSION) {
+            println("oi " + released.body + " is released (this is " + version.VERSION + "), but mise does not offer it. Either it is installed already and this shell still runs the old one, your global mise config pins another version or does not list " + tool + ", or minimum_release_age holds it back.")
+        } else {
+            println("oi " + version.VERSION + " is up to date")
+        }
+        return 0
+    }
+    if check_only {
+        println("oi " + lat.body + " is available (this is " + version.VERSION + "); run: oi update")
+        return 0
+    }
+    eprintln("updating oi to " + lat.body + " with mise \u{2026}")
+    let err = mise_upgrade(tool)
+    if str.len(err) > 0 {
+        eprintln("oi update: " + err)
+        return 1
+    }
+    println("oi updated to " + lat.body)
+    0
+}
+
 pub fn cleanup() with fs.Read + fs.Write {
     if !str.eq(sys.os(), "windows") { return }
     let exe = sys.self_exe()
@@ -168,6 +277,8 @@ pub fn cleanup() with fs.Read + fs.Write {
 @cold
 pub fn command(env: Dict, rest: StrVec) -> i64 with fs.Read + fs.Write {
     let check_only = rest.len() > 0 && str.eq(rest.get(0), "--check")
+    let tool = mise_tool(sys.self_exe())
+    if str.len(tool) > 0 { return mise_update(env, tool, check_only) }
     let lat = latest_version(env)
     if !lat.ok {
         eprintln("oi update: " + lat.err)
@@ -222,13 +333,16 @@ pub fn main_helper(env: Dict, args: StrVec) -> i64 with fs.Read + fs.Write {
     if args.len() != 1 { return 2 }
     let _ = sys.setsid()
     let data_dir = args.get(0)
-    let lat = latest_version(env)
+    let tool = mise_tool(sys.self_exe())
+    let mise = str.len(tool) > 0
+    let lat = if mise { mise_latest(tool) } else { latest_version(env) }
     if !lat.ok {
         let _ = fs.remove(util.path_join(data_dir, "update-check"))
         return 1
     }
-    if !version_newer(lat.body, version.VERSION) { return 0 }
-    let err = install_version(env, lat.body)
+    let newer = if mise { str.len(lat.body) > 0 } else { version_newer(lat.body, version.VERSION) }
+    if !newer { return 0 }
+    let err = if mise { mise_upgrade(tool) } else { install_version(env, lat.body) }
     let note = if str.len(err) == 0 {
         "oi updated to " + lat.body + "; it takes effect next time you start oi"
     } else {
@@ -256,4 +370,27 @@ test "update version_newer and checksum_for" {
     let sums = "abc123  oi-linux-x64\nDEF456 *oi-darwin-arm64\n"
     assert(str.eq(checksum_for(sums, "oi-darwin-arm64"), "DEF456"))
     assert(str.len(checksum_for(sums, "oi-windows-x64.exe")) == 0)
+}
+
+test "update mise_tool finds the receipt of a mise install" {
+    let tmp = fs.make_temp_dir("oi_update_test_")
+    let inst = util.path_join(tmp, "installs/github-egoist-oi")
+    assert(fs.mkdir_all(util.path_join(inst, "0.2.0/bin")))
+    let exe = util.path_join(inst, "0.2.0/oi")
+    assert(str.len(mise_tool(exe)) == 0)
+    assert(fs.write_text(util.path_join(inst, ".mise.backend.toml"), "short = \"github:egoist/oi\"\nfull = \"github:egoist/oi\"\n"))
+    assert(str.eq(mise_tool(exe), "github:egoist/oi"))
+    assert(str.eq(mise_tool(util.path_join(inst, "0.2.0/bin/oi")), "github:egoist/oi"))
+    assert(str.len(mise_tool(util.path_join(tmp, "bin/oi"))) == 0)
+
+    // the identity layout: a receipt inside the install, else beside it
+    let store = util.path_join(tmp, "store")
+    assert(fs.mkdir_all(util.path_join(store, "oi-abc")))
+    assert(fs.mkdir_all(util.path_join(store, ".mise-receipts")))
+    let exe2 = util.path_join(store, "oi-abc/oi")
+    assert(fs.write_text(util.path_join(store, "oi-abc/.mise-install.toml"), "dir = \"other\"\nrequested_as = \"wrong\"\n"))
+    assert(str.len(mise_tool(exe2)) == 0)
+    assert(fs.write_text(util.path_join(store, ".mise-receipts/oi-abc"), "dir = \"oi-abc\"\nrequested_as = \"oi\"\n"))
+    assert(str.eq(mise_tool(exe2), "oi"))
+    let _ = fs.remove_all(tmp)
 }
