@@ -5,6 +5,7 @@
 //! database is already at v4, and initializes new databases in a single transaction.
 
 use std.str
+use std.sys
 use std.fs
 use std.sqlite
 use std.sqlite.{Sqlite, SqliteRows}
@@ -926,7 +927,7 @@ impl Store {
 }
 
 test "store append path rewind fork and mcp catalog" {
-    let tmp = "/tmp/oi_grace_store_unit.db"
+    let tmp = util.path_join(sys.temp_dir(), "oi_store_" + util.new_id("t") + ".db")
     let _ = fs.remove(tmp)
     let _ = fs.remove(tmp + "-wal")
     let _ = fs.remove(tmp + "-shm")
