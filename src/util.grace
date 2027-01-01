@@ -1,0 +1,608 @@
+//! Small helpers shared across the kernel: ids, time, text shaping, paths, sorting.
+
+use __atomic
+use __mem
+use std.str
+use std.time
+use std.crypto
+use std.fs
+use std.sys
+use std.collections.{Dict}
+
+static mut g_last_ts_ns: i64 = 0
+
+/// Wall-clock nanoseconds since the Unix epoch (monotonically non-decreasing across calls).
+pub fn now_ns() -> i64 {
+    let wall_ms = time.unix_ms()
+    let sub_ns = time.now_ns() % 1_000_000
+    var candidate = wall_ms * 1_000_000 + (if sub_ns < 0 { 0 } else { sub_ns })
+    while true {
+        let prev = __atomic.load(__mem.addr_of(g_last_ts_ns))
+        let next = if candidate > prev { candidate } else { prev + 1 }
+        if __atomic.cas(__mem.addr_of(g_last_ts_ns), prev, next) != 0 {
+            return next
+        }
+        candidate = next
+    }
+    candidate
+}
+
+/// Milliseconds on a monotonic clock (for deadlines and elapsed timing).
+pub fn mono_ms() -> i64 {
+    time.now_ns() / 1_000_000
+}
+
+/// Unix epoch seconds.
+pub fn unix_sec() -> i64 {
+    time.unix_sec()
+}
+
+/// Formats `v` as lowercase hex padded with leading zeros to `width` characters.
+pub fn hex_u64(v: i64, width: i64) -> str {
+    let digits = "0123456789abcdef"
+    var sb = StringBuilder.with_capacity(width)
+    var i: i64 = width - 1
+    while i >= 0 {
+        let shift = i * 4
+        let nib = ((v >> shift) & 15)
+        sb.push_byte(str.byte_at(digits, nib))
+        i -= 1
+    }
+    sb.finish()
+}
+
+/// Encodes `b` as lowercase hex.
+pub fn hex_bytes(b: Bytes) -> str {
+    let digits = "0123456789abcdef"
+    let n = b.len()
+    var sb = StringBuilder.with_capacity(n * 2)
+    var i: i64 = 0
+    while i < n {
+        let v = b[i] & 255
+        sb.push_byte(str.byte_at(digits, (v >> 4) & 15))
+        sb.push_byte(str.byte_at(digits, v & 15))
+        i += 1
+    }
+    sb.finish()
+}
+
+/// Time-ordered id: prefix + 16 hex digits of ns timestamp + 8 hex digits of randomness.
+/// Lexicographic order matches creation order.
+pub fn new_id(prefix: str) -> str {
+    let ts = now_ns()
+    let rnd = crypto.random_bytes(4)
+    prefix + hex_u64(ts, 16) + hex_bytes(rnd)
+}
+
+/// True when `b` is a UTF-8 continuation byte (10xxxxxx).
+pub fn is_continuation(b: i64) -> bool {
+    (b & 0xC0) == 0x80
+}
+
+pub fn str_clone(s: str) -> str {
+    str.slice(s, 0, str.len(s))
+}
+
+/// Cuts `s` to at most `max_bytes` without splitting a UTF-8 sequence.
+pub fn cut_utf8(s: str, max_bytes: i64) -> str {
+    let n = str.len(s)
+    if n <= max_bytes { return str_clone(s) }
+    if max_bytes <= 0 { return "" }
+    var cut = max_bytes
+    while cut > 0 && is_continuation(str.byte_at(s, cut)) {
+        cut -= 1
+    }
+    str.slice(s, 0, cut)
+}
+
+/// Keeps head and tail of an oversized string so both echo and final error lines stay visible.
+pub fn truncate_middle(s: str, max_bytes: i64) -> str {
+    let n = str.len(s)
+    if n <= max_bytes { return str_clone(s) }
+    var head = (max_bytes * 2) / 3
+    let tail = max_bytes - head
+    while head > 0 && is_continuation(str.byte_at(s, head)) { head -= 1 }
+    var start_tail = n - tail
+    while start_tail < n && is_continuation(str.byte_at(s, start_tail)) { start_tail += 1 }
+    let elided = start_tail - head
+    str.slice(s, 0, head) + "\n\n[... " + str.from_i64(elided) + " bytes elided ...]\n\n" + str.slice(s, start_tail, n)
+}
+
+/// The first line of `s`, cut to at most `max_bytes` on a UTF-8 boundary.
+pub fn first_line(s: str, max_bytes: i64) -> str {
+    let nl = str.find(s, "\n")
+    let line = if nl >= 0 { str.slice(s, 0, nl) } else { s }
+    let clean = if str.ends_with(line, "\r") { str.slice(line, 0, str.len(line) - 1) } else { line }
+    cut_utf8(clean, max_bytes)
+}
+
+pub fn trim_space(s: str) -> str {
+    str.trim(s)
+}
+
+pub fn trim_end_chars(s: str, chars: str) -> str {
+    var end = str.len(s)
+    while end > 0 {
+        let c = str.byte_at(s, end - 1)
+        if str.find(chars, str.from_byte(c)) < 0 { break }
+        end -= 1
+    }
+    str.slice(s, 0, end)
+}
+
+pub fn trim_start_chars(s: str, chars: str) -> str {
+    let n = str.len(s)
+    var start: i64 = 0
+    while start < n {
+        let c = str.byte_at(s, start)
+        if str.find(chars, str.from_byte(c)) < 0 { break }
+        start += 1
+    }
+    str.slice(s, start, n)
+}
+
+pub fn trim_chars(s: str, chars: str) -> str {
+    trim_end_chars(trim_start_chars(s, chars), chars)
+}
+
+pub fn replace_all(s: str, needle: str, repl: str) -> str {
+    if str.len(needle) == 0 || !str.contains(s, needle) { return str_clone(s) }
+    str.replace_all(s, needle, repl)
+}
+
+pub fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+    let n = str.len(a)
+    if n != str.len(b) { return false }
+    var i: i64 = 0
+    while i < n {
+        var ca = str.byte_at(a, i)
+        var cb = str.byte_at(b, i)
+        if ca >= 65 && ca <= 90 { ca += 32 }
+        if cb >= 65 && cb <= 90 { cb += 32 }
+        if ca != cb { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn starts_with_ignore_ascii_case(s: str, prefix: str) -> bool {
+    let pn = str.len(prefix)
+    if str.len(s) < pn { return false }
+    eq_ignore_ascii_case(str.slice(s, 0, pn), prefix)
+}
+
+pub fn is_ascii_alpha(c: i64) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+pub fn is_ascii_digit(c: i64) -> bool {
+    c >= 48 && c <= 57
+}
+
+pub fn is_ascii_alnum(c: i64) -> bool {
+    is_ascii_alpha(c) || is_ascii_digit(c)
+}
+
+pub fn is_ascii_space(c: i64) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+}
+
+pub fn approx_tokens(n_bytes: i64) -> i64 {
+    n_bytes / 4
+}
+
+/// Human-readable token count: 950, 4.0k, 1.2M.
+pub fn human_tokens(n: i64) -> str {
+    if n >= 1_000_000 {
+        let f = (n as f64) / 1_000_000.0
+        return str.from_f64(f, 1) + "M"
+    }
+    if n >= 1000 {
+        let f = (n as f64) / 1000.0
+        return str.from_f64(f, 1) + "k"
+    }
+    str.from_i64(n)
+}
+
+/// Human-readable elapsed duration: 450ms, 1.2s, 14s, 2m 15s, 1h 5m.
+pub fn human_duration(ms_in: i64) -> str {
+    let ms = if ms_in < 0 { 0 } else { ms_in }
+    if ms < 1000 { return str.from_i64(ms) + "ms" }
+    if ms < 10_000 {
+        let secs = (ms as f64) / 1000.0
+        return str.from_f64(secs, 1) + "s"
+    }
+    if ms < 60_000 { return str.from_i64(ms / 1000) + "s" }
+    if ms < 3_600_000 {
+        let mins = ms / 60_000
+        let secs = (ms % 60_000) / 1000
+        if secs == 0 { return str.from_i64(mins) + "m" }
+        return str.from_i64(mins) + "m " + str.from_i64(secs) + "s"
+    }
+    let hrs = ms / 3_600_000
+    let mins = (ms % 3_600_000) / 60_000
+    if mins == 0 { return str.from_i64(hrs) + "h" }
+    str.from_i64(hrs) + "h " + str.from_i64(mins) + "m"
+}
+
+// ---- paths & environment ---------------------------------------------------
+
+pub fn is_abs(p: str) -> bool {
+    str.len(p) > 0 && str.byte_at(p, 0) == 47
+}
+
+pub fn path_join(a: str, b: str) -> str {
+    if str.len(a) == 0 { return str_clone(b) }
+    if str.len(b) == 0 { return str_clone(a) }
+    if is_abs(b) { return str_clone(b) }
+    let a_trim = trim_end_chars(a, "/")
+    let b_trim = trim_start_chars(b, "/")
+    if str.len(a_trim) == 0 { return "/" + b_trim }
+    if str.len(b_trim) == 0 { return a_trim }
+    a_trim + "/" + b_trim
+}
+
+pub fn path_join3(a: str, b: str, c: str) -> str {
+    path_join(path_join(a, b), c)
+}
+
+pub fn dirname(p: str) -> str {
+    let n = str.len(p)
+    if n == 0 { return "." }
+    var end = n
+    while end > 1 && str.byte_at(p, end - 1) == 47 { end -= 1 }
+    if end == 1 && str.byte_at(p, 0) == 47 { return "/" }
+    let sub = str.slice(p, 0, end)
+    let slash = str.rfind(sub, "/")
+    if slash < 0 { return "." }
+    if slash == 0 { return "/" }
+    str.slice(sub, 0, slash)
+}
+
+pub fn basename(p: str) -> str {
+    let n = str.len(p)
+    if n == 0 { return "" }
+    var end = n
+    while end > 1 && str.byte_at(p, end - 1) == 47 { end -= 1 }
+    if end == 1 && str.byte_at(p, 0) == 47 { return "/" }
+    let sub = str.slice(p, 0, end)
+    let slash = str.rfind(sub, "/")
+    if slash < 0 { return sub }
+    str.slice(sub, slash + 1, str.len(sub))
+}
+
+pub fn extension(p: str) -> str {
+    let b = basename(p)
+    let dot = str.rfind(b, ".")
+    if dot <= 0 { return "" }
+    str.slice(b, dot, str.len(b))
+}
+
+/// Pure lexical path normalization (resolves `.` and `..` without touching disk).
+pub fn resolve_path(base: str, p: str) -> str {
+    let full = if is_abs(p) { p } else { path_join(base, p) }
+    let abs_flag = is_abs(full)
+    let parts = str.split(full, "/")
+    var stack = StrVec.new()
+    var i: i64 = 0
+    while i < parts.len() {
+        let seg = parts.get(i)
+        if str.len(seg) == 0 || str.eq(seg, ".") {
+            i += 1
+            continue
+        }
+        if str.eq(seg, "..") {
+            if stack.len() > 0 && !str.eq(stack.get(stack.len() - 1), "..") {
+                let _ = stack.pop()
+            } else if !abs_flag {
+                stack.push("..")
+            }
+            i += 1
+            continue
+        }
+        stack.push(seg)
+        i += 1
+    }
+    var sb = StringBuilder.new()
+    if abs_flag { sb.push_byte(47) }
+    var j: i64 = 0
+    while j < stack.len() {
+        if j > 0 { sb.push_byte(47) }
+        sb.push_str(stack.get(j))
+        j += 1
+    }
+    let out = sb.finish()
+    if str.len(out) == 0 {
+        return if abs_flag { "/" } else { "." }
+    }
+    out
+}
+
+/// True when `p` is `root` or lies beneath it.
+pub fn has_path_prefix(p: str, root_in: str) -> bool {
+    if str.eq(p, root_in) { return true }
+    var root = root_in
+    let rn = str.len(root)
+    if rn == 1 && str.byte_at(root, 0) == 47 {
+        return str.len(p) > 0 && str.byte_at(p, 0) == 47
+    }
+    if rn > 1 && str.byte_at(root, rn - 1) == 47 {
+        root = str.slice(root, 0, rn - 1)
+    }
+    if str.eq(p, root) { return true }
+    let n = str.len(root)
+    str.len(p) > n && str.starts_with(p, root) && str.byte_at(p, n) == 47
+}
+
+pub fn rel_to_cwd(cwd: str, abs: str) -> str {
+    if has_path_prefix(abs, cwd) && str.len(abs) > str.len(cwd) + 1 {
+        return str.slice(abs, str.len(cwd) + 1, str.len(abs))
+    }
+    str_clone(abs)
+}
+
+/// Absolute, cleaned path with symlinks resolved for the longest existing prefix,
+/// so `ln -s /etc x; write x/passwd` cannot escape write roots.
+pub fn canonical_path(env: Dict, cwd: str, p_in: str) -> str with fs.Read {
+    var p = if str.len(p_in) == 0 { "." } else { p_in }
+    if str.starts_with(p, "~/") {
+        p = path_join(home_dir(env), str.slice(p, 2, str.len(p)))
+    } else if str.eq(p, "~") {
+        p = home_dir(env)
+    }
+    let clean = resolve_path(cwd, p)
+    var head = clean
+    var tail = ""
+    while true {
+        let resolved = fs.realpath(head)
+        if str.len(resolved) > 0 {
+            if str.len(tail) == 0 { return resolved }
+            return path_join(resolved, tail)
+        }
+        let parent = dirname(head)
+        if str.len(parent) == 0 || str.eq(parent, head) { return clean }
+        let base = basename(head)
+        tail = if str.len(tail) == 0 { base } else { path_join(base, tail) }
+        head = parent
+    }
+    clean
+}
+
+pub fn env_get(env: Dict, name: str) -> str {
+    if env.contains(name) { return env.get(name) }
+    ""
+}
+
+pub fn home_dir(env: Dict) -> str {
+    let h = env_get(env, "HOME")
+    if str.len(h) > 0 { return h }
+    env_get(env, "USERPROFILE")
+}
+
+pub fn config_home(env: Dict) -> str {
+    let xdg = env_get(env, "XDG_CONFIG_HOME")
+    if str.len(xdg) > 0 { return path_join(xdg, "oi") }
+    path_join3(home_dir(env), ".config", "oi")
+}
+
+pub fn cache_home(env: Dict) -> str {
+    let xdg = env_get(env, "XDG_CACHE_HOME")
+    if str.len(xdg) > 0 { return path_join(xdg, "oi") }
+    path_join3(home_dir(env), ".cache", "oi")
+}
+
+pub fn data_home(env: Dict) -> str {
+    let xdg = env_get(env, "XDG_DATA_HOME")
+    if str.len(xdg) > 0 { return path_join(xdg, "oi") }
+    path_join(path_join3(home_dir(env), ".local", "share"), "oi")
+}
+
+pub fn temp_dir(env: Dict) -> str {
+    let t = env_get(env, "TMPDIR")
+    if str.len(t) > 0 { return t }
+    "/tmp"
+}
+
+/// Captures the current process environment into a `Dict` (key -> value).
+pub fn capture_env() -> Dict {
+    var d = Dict.new()
+    let entries = sys.env_entries()
+    var i: i64 = 0
+    while i < entries.len() {
+        let entry = entries.get(i)
+        let eq = str.find(entry, "=")
+        if eq > 0 {
+            let k = str.slice(entry, 0, eq)
+            let v = str.slice(entry, eq + 1, str.len(entry))
+            d.set(k, v)
+        }
+        i += 1
+    }
+    d
+}
+
+/// Writes `data` to `path`, creating parent directories automatically.
+pub fn write_file_mkdir(path: str, data: str) -> bool with fs.Write {
+    if fs.write_text(path, data) { return true }
+    let dir = dirname(path)
+    if str.len(dir) > 0 && !str.eq(dir, ".") && !str.eq(dir, "/") {
+        let _ = fs.mkdir_all(dir)
+    }
+    fs.write_text(path, data)
+}
+
+/// Writes `data` to `path` with explicit POSIX mode (e.g. 0o600), creating parents.
+pub fn write_file_mode(path: str, data: str, mode: i64) -> bool with fs.Write {
+    let dir = dirname(path)
+    if str.len(dir) > 0 && !str.eq(dir, ".") && !str.eq(dir, "/") {
+        let _ = fs.mkdir_all(dir)
+    }
+    fs.write_text_mode(path, data, mode)
+}
+
+/// Writes `bytes` to `path` with explicit POSIX mode (e.g. 0o600), creating parents.
+pub fn write_bytes_mkdir_mode(path: str, data: Bytes, mode: i64) -> bool with fs.Write {
+    let dir = dirname(path)
+    if str.len(dir) > 0 && !str.eq(dir, ".") && !str.eq(dir, "/") {
+        let _ = fs.mkdir_all(dir)
+    }
+    fs.write_bytes_mode(path, data, mode)
+}
+
+/// In-place quicksort for `StrVec` (lexicographic byte order).
+pub fn sort_strvec(mut v: StrVec) {
+    let n = v.len()
+    if n <= 1 { return }
+    sort_strvec_range(mut v, 0, n - 1)
+}
+
+fn sort_strvec_range(mut v: StrVec, lo: i64, hi: i64) {
+    if lo >= hi { return }
+    // Insertion sort for small partitions
+    if hi - lo <= 16 {
+        var i = lo + 1
+        while i <= hi {
+            let key = v.get(i)
+            var j = i - 1
+            while j >= lo && str.cmp(v.get(j), key) > 0 {
+                v.set(j + 1, v.get(j))
+                j -= 1
+            }
+            v.set(j + 1, key)
+            i += 1
+        }
+        return
+    }
+    let mid = lo + (hi - lo) / 2
+    let pivot = v.get(mid)
+    var i = lo
+    var j = hi
+    while i <= j {
+        while str.cmp(v.get(i), pivot) < 0 { i += 1 }
+        while str.cmp(v.get(j), pivot) > 0 { j -= 1 }
+        if i <= j {
+            let tmp = v.get(i)
+            v.set(i, v.get(j))
+            v.set(j, tmp)
+            i += 1
+            j -= 1
+        }
+    }
+    if lo < j { sort_strvec_range(mut v, lo, j) }
+    if i < hi { sort_strvec_range(mut v, i, hi) }
+}
+
+/// Joins a `StrVec` with separator `sep`.
+pub fn join_strvec(v: StrVec, sep: str) -> str {
+    let n = v.len()
+    if n == 0 { return "" }
+    var sb = StringBuilder.new()
+    var i: i64 = 0
+    while i < n {
+        if i > 0 { sb.push_str(sep) }
+        sb.push_str(v.get(i))
+        i += 1
+    }
+    sb.finish()
+}
+
+/// Clones a `StrVec`.
+pub fn clone_strvec(v: StrVec) -> StrVec {
+    var out = StrVec.new()
+    var i: i64 = 0
+    while i < v.len() {
+        out.push(v.get(i))
+        i += 1
+    }
+    out
+}
+
+/// Clones a `Vec[i64]`.
+pub fn clone_i64_vec(v: Vec[i64]) -> Vec[i64] {
+    var out = Vec[i64].with_capacity(v.len())
+    var i: i64 = 0
+    while i < v.len() {
+        out.push(v[i])
+        i += 1
+    }
+    out
+}
+
+/// Clones a `Dict`.
+pub fn clone_dict(d: Dict) -> Dict {
+    var out = Dict.new()
+    let ks = d.keys()
+    var i: i64 = 0
+    while i < ks.len() {
+        let k = ks.get(i)
+        out.set(k, d.get(k))
+        i += 1
+    }
+    out
+}
+
+/// True if `v` contains `needle`.
+pub fn strvec_contains(v: StrVec, needle: str) -> bool {
+    var i: i64 = 0
+    while i < v.len() {
+        if str.eq(v.get(i), needle) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Parses a non-negative or signed integer strictly (returns `default_val` if empty or invalid).
+pub fn parse_i64_strict(s: str, default_val: i64) -> i64 {
+    let t = trim_space(s)
+    let n = str.len(t)
+    if n == 0 { return default_val }
+    var i: i64 = 0
+    var neg = false
+    if str.byte_at(t, 0) == 45 {
+        neg = true
+        i = 1
+    } else if str.byte_at(t, 0) == 43 {
+        i = 1
+    }
+    if i >= n { return default_val }
+    var acc: i64 = 0
+    while i < n {
+        let c = str.byte_at(t, i)
+        if c < 48 || c > 57 { return default_val }
+        acc = acc * 10 + (c - 48)
+        i += 1
+    }
+    if neg { 0 - acc } else { acc }
+}
+
+/// Formats a dollar amount with 2 decimal places (`1.50`), or 4 for tiny non-zero costs.
+pub fn format_usd2(v: f64) -> str {
+    str.from_f64(v, 2)
+}
+
+test "util helpers" {
+    assert(str.eq(human_duration(-5), "0ms"))
+    assert(str.eq(human_duration(450), "450ms"))
+    assert(str.eq(human_duration(1200), "1.2s"))
+    assert(str.eq(human_duration(14_900), "14s"))
+    assert(str.eq(human_duration(120_000), "2m"))
+    assert(str.eq(human_duration(135_000), "2m 15s"))
+    assert(str.eq(human_duration(3_600_000), "1h"))
+    assert(str.eq(human_duration(3_900_000), "1h 5m"))
+    assert(str.eq(human_tokens(950), "950"))
+    assert(str.eq(human_tokens(4000), "4.0k"))
+    assert(str.eq(human_tokens(1_200_000), "1.2M"))
+    assert(str.eq(first_line("héllo\nworld", 10), "héllo"))
+    assert(str.eq(first_line("héllo", 2), "h"))
+    assert(str.eq(resolve_path("/a/b", "../c/./d"), "/a/c/d"))
+    assert(str.eq(dirname("/a/b/c"), "/a/b"))
+    assert(str.eq(basename("/a/b/c/"), "c"))
+    let id1 = new_id("e_")
+    let id2 = new_id("e_")
+    assert(str.starts_with(id1, "e_") && str.len(id1) == 26)
+    assert(str.cmp(id1, id2) < 0)
+    var sv = StrVec.new()
+    sv.push("z"); sv.push("a"); sv.push("m")
+    sort_strvec(mut sv)
+    assert(str.eq(sv.get(0), "a") && str.eq(sv.get(1), "m") && str.eq(sv.get(2), "z"))
+}

@@ -3,8 +3,24 @@
 # provider in a throwaway directory: no network, no API key, no writes
 # outside $T (the sandbox tests verify that, too).
 set -u
+# Detach from any controlling /dev/tty so ask-mode tests behave deterministically
+# when invoked from an interactive terminal or scripts/release.sh.
+if [ -z "${OI_E2E_NOCTTY:-}" ] && (exec </dev/tty) 2>/dev/null; then
+  OI_E2E_NOCTTY=1 exec python3 -c 'import os,signal,sys
+pid=os.fork()
+if pid==0:
+  os.setsid()
+  os.execvp(sys.argv[1], sys.argv[1:])
+try:
+  _,st=os.waitpid(pid,0)
+except KeyboardInterrupt:
+  try: os.killpg(pid, signal.SIGTERM)
+  except ProcessLookupError: pass
+  sys.exit(130)
+sys.exit(os.waitstatus_to_exitcode(st))' bash "$0" "$@"
+fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OI="${1:-${OI:-$ROOT/zig-out/bin/oi}}"
+OI="${1:-${OI:-$ROOT/build/oi}}"
 [ -x "$OI" ] && OI="$(cd "$(dirname "$OI")" && pwd)/$(basename "$OI")" # tests cd around
 T=$(mktemp -d "${TMPDIR:-/tmp}/oi-e2e.XXXXXX")
 trap 'rm -rf "$T"' EXIT
@@ -20,7 +36,7 @@ section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 mock() { cat > "$T/$1.jsonl"; }
 run() { (cd "$1" && shift && OI_MOCK_SCRIPT="$T/$SCRIPT.jsonl" OI_MOCK_RECORD="$T/$SCRIPT.rec" timeout 60 "$OI" "$@"); }
 
-[ -x "$OI" ] || { echo "build oi first (zig build)"; exit 1; }
+[ -x "$OI" ] || { echo "build oi first (bash scripts/build.sh)"; exit 1; }
 
 # ---------------------------------------------------------------------------
 section "M1 · native loop, gate, taint, redaction"
@@ -697,7 +713,7 @@ rm -f "$T/big.bin"
 kill $S2 $S3 $S4 2>/dev/null; wait $S2 $S3 $S4 2>/dev/null
 
 section "M3 · liboi C ABI"
-LIBDIR="$ROOT/zig-out/lib"
+LIBDIR="$ROOT/build/lib"
 if [ -f "$LIBDIR/liboi.so" ] || [ -f "$LIBDIR/liboi.dylib" ]; then
   cc -o "$T/c_abi_test" "$ROOT/tests/c_abi_test.c" -L"$LIBDIR" -loi -Wl,-rpath,"$LIBDIR"
   mock s7 <<'EOF'
@@ -707,7 +723,7 @@ EOF
   mkdir -p "$T/w6"; out=$(OI_SANDBOX_HELPER="$OI" OI_MOCK_SCRIPT="$T/s7.jsonl" "$T/c_abi_test" "$T/w6" "$T/c.db" 2>&1)
   check "embedded turn from C" 'grep -q "C ABI OK" <<<"$out"' "$out"
 else
-  echo "  (skipped: run zig build lib)"
+  echo "  (skipped: run bash scripts/build.sh)"
 fi
 
 # ---------------------------------------------------------------------------

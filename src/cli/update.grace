@@ -1,0 +1,235 @@
+//! Self-update from GitHub Releases (`oi update [--check]` and detached `oi __update`).
+
+use std.str
+use std.fs
+use std.sys
+use std.json
+use std.crypto
+use std.collections.{Dict}
+use util
+use version
+use config
+use scope
+use transport
+
+const DEFAULT_RELEASES_URL: str = "https://github.com/egoist/oi/releases"
+const INTERVAL_S: i64 = 24 * 3600
+
+pub fn asset_name() -> str {
+    let os = sys.os()
+    let os_name = if str.eq(os, "windows") { "windows" } else if str.eq(os, "macos") { "darwin" } else { "linux" }
+    let arch = if str.eq(sys.arch(), "arm64") || str.eq(sys.arch(), "aarch64") { "arm64" } else { "x64" }
+    let ext = if str.eq(os, "windows") { ".exe" } else { "" }
+    "oi-" + os_name + "-" + arch + ext
+}
+
+fn releases_url(env: Dict) -> str {
+    let v = util.env_get(env, "OI_RELEASES_URL")
+    if str.len(v) > 0 { return util.trim_end_chars(v, "/") }
+    DEFAULT_RELEASES_URL
+}
+
+fn version_parts(v_in: str) -> Vec[i64] {
+    var s = if str.starts_with(v_in, "v") { str.slice(v_in, 1, str.len(v_in)) } else { util.str_clone(v_in) }
+    let d = str.find(s, "-")
+    if d >= 0 { s = str.slice(s, 0, d) }
+    let p = str.find(s, "+")
+    if p >= 0 { s = str.slice(s, 0, p) }
+    var out = Vec[i64].new()
+    let parts = str.split(s, ".")
+    var i: i64 = 0
+    while i < 3 {
+        let val = if i < parts.len() { str.parse_i64_or(parts.get(i), 0) } else { 0 }
+        out.push(val)
+        i += 1
+    }
+    out
+}
+
+pub fn version_newer(a: str, b: str) -> bool {
+    let pa = version_parts(a)
+    let pb = version_parts(b)
+    var i: i64 = 0
+    while i < 3 {
+        if pa[i] != pb[i] { return pa[i] > pb[i] }
+        i += 1
+    }
+    false
+}
+
+pub fn checksum_for(sums: str, name: str) -> str {
+    var want = ""
+    let lines = str.split(sums, "\n")
+    var i: i64 = 0
+    while i < lines.len() {
+        let line = util.trim_space(lines.get(i))
+        i += 1
+        if str.len(line) == 0 { continue }
+        var sp: i64 = -1
+        var j: i64 = 0
+        while j < str.len(line) {
+            let c = str.byte_at(line, j)
+            if c == 32 || c == 9 { sp = j; break }
+            j += 1
+        }
+        if sp <= 0 { continue }
+        let sum = str.slice(line, 0, sp)
+        var file = util.trim_space(str.slice(line, sp, str.len(line)))
+        if str.find(file, " ") >= 0 || str.find(file, "\t") >= 0 { continue }
+        if str.starts_with(file, "*") { file = str.slice(file, 1, str.len(file)) }
+        if str.eq(file, name) { want = sum }
+    }
+    want
+}
+
+struct FetchStr {
+    ok: bool,
+    err: str,
+    body: str,
+    raw: Bytes,
+}
+
+fn http_get(env: Dict, url: str) -> FetchStr with fs.Read {
+    let pool = scope.ScopePool.new()
+    let cancel = scope.CancelToken.new(pool.kernel_cancel.clone())
+    let r = transport.fetch(env, "GET", url, "", "", "User-Agent: oi/" + version.VERSION + "\n", 30000, 128 * 1024 * 1024, cancel)
+    if !r.ok { return FetchStr { ok: false, err: url + ": " + r.err, body: "", raw: Bytes.new() } }
+    if r.status != 200 { return FetchStr { ok: false, err: url + ": HTTP " + str.from_i64(r.status), body: "", raw: Bytes.new() } }
+    FetchStr { ok: true, err: "", body: r.body_str, raw: r.body }
+}
+
+fn latest_version(env: Dict) -> FetchStr with fs.Read {
+    let url = releases_url(env) + "/latest/download/latest.json"
+    let r = http_get(env, url)
+    if !r.ok { return r }
+    let doc = json.parse(r.body)
+    if !doc.is_valid() { return FetchStr { ok: false, err: "latest.json has no version", body: "", raw: Bytes.new() } }
+    let ver = doc.obj_get_str(0, "version")
+    if str.len(ver) == 0 { return FetchStr { ok: false, err: "latest.json has no version", body: "", raw: Bytes.new() } }
+    let clean = if str.starts_with(ver, "v") { str.slice(ver, 1, str.len(ver)) } else { ver }
+    FetchStr { ok: true, err: "", body: clean, raw: Bytes.new() }
+}
+
+fn install_version(env: Dict, ver: str) -> str with fs.Read + fs.Write {
+    let exe = sys.self_exe()
+    if str.len(exe) == 0 { return "cannot find the running binary" }
+    let base = releases_url(env) + "/download/v" + ver
+    let name = asset_name()
+    let sums = http_get(env, base + "/checksums.txt")
+    if !sums.ok { return sums.err }
+    let want = checksum_for(sums.body, name)
+    if str.len(want) == 0 { return "release v" + ver + " has no " + name }
+    let bin = http_get(env, base + "/" + name)
+    if !bin.ok { return bin.err }
+    let got = crypto.sha256_bytes(bin.raw)
+    if !util.eq_ignore_ascii_case(got, want) {
+        return name + ": checksum mismatch, not installed"
+    }
+    let tmp = exe + ".new"
+    if !fs.write_bytes(tmp, bin.raw) {
+        return "cannot write " + tmp + "; reinstall with the install script, or with sudo if it lives in a system directory"
+    }
+    let _ = fs.chmod(tmp, 0o755)
+    if !fs.rename(tmp, exe) {
+        let _ = fs.remove(tmp)
+        return "cannot replace " + exe
+    }
+    ""
+}
+
+pub fn cleanup() with fs.Read + fs.Write {
+    if !str.eq(sys.os(), "windows") { return }
+    let exe = sys.self_exe()
+    if str.len(exe) > 0 { let _ = fs.remove(exe + ".old") }
+}
+
+pub fn command(env: Dict, rest: StrVec) -> i64 with fs.Read + fs.Write {
+    let check_only = rest.len() > 0 && str.eq(rest.get(0), "--check")
+    let lat = latest_version(env)
+    if !lat.ok {
+        eprintln("oi update: " + lat.err)
+        return 1
+    }
+    let latest = lat.body
+    if str.eq(version.VERSION, "dev") {
+        println("oi " + version.VERSION + " is a local build; the latest release is " + latest + ". Install releases with the install script (see README).")
+        return 0
+    }
+    if !version_newer(latest, version.VERSION) {
+        println("oi " + version.VERSION + " is up to date")
+        return 0
+    }
+    if check_only {
+        println("oi " + latest + " is available (this is " + version.VERSION + "); run: oi update")
+        return 0
+    }
+    eprintln("updating oi " + version.VERSION + " \u{2192} " + latest + " \u{2026}")
+    let err = install_version(env, latest)
+    if str.len(err) > 0 {
+        eprintln("oi update: " + err)
+        return 1
+    }
+    println("oi updated to " + latest)
+    0
+}
+
+pub fn in_background(env: Dict, cfg: config.Config) with fs.Read + fs.Write {
+    if str.eq(version.VERSION, "dev") || !cfg.auto_update || str.len(util.env_get(env, "OI_NO_UPDATE")) > 0 { return }
+    let stamp = util.path_join(cfg.data_dir, "update-check")
+    if fs.exists(stamp) {
+        let age = (util.now_ns() - fs.mtime_ns(stamp)) / 1_000_000_000
+        if age < INTERVAL_S { return }
+    }
+    let exe = sys.self_exe()
+    if str.len(exe) == 0 { return }
+    if !util.write_file_mkdir(stamp, version.VERSION) { return }
+    var cmd = sys.Command.new(exe)
+    cmd.arg("__update")
+    cmd.arg(cfg.data_dir)
+    cmd.stdin(sys.STDIO_NULL)
+    cmd.stdout(sys.STDIO_NULL)
+    cmd.stderr(sys.STDIO_NULL)
+    cmd.new_session(true)
+    let ch = cmd.spawn()
+    if !ch.is_valid() { let _ = fs.remove(stamp) }
+}
+
+pub fn main_helper(env: Dict, args: StrVec) -> i64 with fs.Read + fs.Write {
+    if args.len() != 1 { return 2 }
+    let _ = sys.setsid()
+    let data_dir = args.get(0)
+    let lat = latest_version(env)
+    if !lat.ok {
+        let _ = fs.remove(util.path_join(data_dir, "update-check"))
+        return 1
+    }
+    if !version_newer(lat.body, version.VERSION) { return 0 }
+    let err = install_version(env, lat.body)
+    let note = if str.len(err) == 0 {
+        "oi updated to " + lat.body + "; it takes effect next time you start oi"
+    } else {
+        "oi " + lat.body + " is available, but updating failed: " + err
+    }
+    let _ = util.write_file_mkdir(util.path_join(data_dir, "update-note"), note)
+    0
+}
+
+pub fn report(cfg: config.Config) with fs.Read + fs.Write {
+    let p = util.path_join(cfg.data_dir, "update-note")
+    if !fs.exists(p) { return }
+    let data = fs.read_text(p)
+    let _ = fs.remove(p)
+    if str.len(data) > 0 {
+        eprintln("\x1b[2m" + data + "\x1b[0m")
+    }
+}
+
+test "update version_newer and checksum_for" {
+    assert(version_newer("1.2.10", "1.2.9"))
+    assert(version_newer("v2.0.0", "1.9.9"))
+    assert(!version_newer("1.2.3-rc1", "1.2.3"))
+    assert(!version_newer("1.2.3", "1.2.3"))
+    let sums = "abc123  oi-linux-x64\nDEF456 *oi-darwin-arm64\n"
+    assert(str.eq(checksum_for(sums, "oi-darwin-arm64"), "DEF456"))
+    assert(str.len(checksum_for(sums, "oi-windows-x64.exe")) == 0)
+}

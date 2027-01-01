@@ -57,8 +57,8 @@ oi serve --web                  # web UI and HTTP API on 127.0.0.1:4096 (--host:
 ## Build
 
 ```sh
-zig build -Doptimize=small      # needs only Zig 0.17.1 (mise install)
-bun install && bun run build:web # optional: the web UI, embedded by the next zig build
+bash scripts/build.sh --release   # builds build/oi and build/lib/liboi.so via Grace
+bun install && bun run build:web  # optional: the web UI, embedded by the next build
 ```
 
 ## License

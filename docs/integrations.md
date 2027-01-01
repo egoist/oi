@@ -51,6 +51,6 @@ The page is a single file embedded in the binary. It is served without the token
 
 ## C library (`liboi`)
 
-`zig build lib` builds `liboi` and `oi.h`. Link with `-loi` on Linux and macOS. The main calls are `oi_open`, `oi_session_new`, `oi_prompt` (with an update callback), `oi_cancel`, `oi_set_approval` and `oi_close`. See `include/oi.h` and `tests/c_abi_test.c`.
+`bash scripts/build.sh --release` builds `build/lib/liboi.so` and `build/include/oi.h` (or run `grace build --release --emit shared -o build/lib/liboi.so src/lib.grace`). Link with `-loi`. The main calls are `oi_open`, `oi_session_new`, `oi_prompt` (with an update callback), `oi_cancel`, `oi_set_approval` and `oi_close`. See `include/oi.h` and `tests/c_abi_test.c`.
 
 Set `OI_SANDBOX_HELPER=/path/to/oi` so shell and MCP children are still sandboxed when oi is embedded.

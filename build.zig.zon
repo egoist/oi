@@ -1,7 +1,0 @@
-.{
-    .name = .oi,
-    .version = "0.1.22",
-    .fingerprint = 0x97d2bc6bdeea8b81,
-    .minimum_zig_version = "0.17.1",
-    .paths = .{ "build.zig", "build.zig.zon", "src", "third_party", "include" },
-}
