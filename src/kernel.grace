@@ -600,7 +600,8 @@ pub fn open_with_owned(take env: Dict, cfg_in: config.Config, opts: OpenOptions)
         if str.len(cfg.provider) > 0 && str.find(ref_s, "/") < 0 {
             ref_s = cfg.provider + "/" + ref_s
         }
-        model = cat.resolve(ref_s)
+        // Try the cache before synthesizing defaults for an unlisted provider/model.
+        model = if opts.load_catalog_cache { cat.resolve_exact(ref_s) } else { cat.resolve(ref_s) }
         if !model.found && opts.load_catalog_cache {
             cat.load_cache(env, false)
             subscription.load_models_into(mut cat, env)

@@ -312,9 +312,19 @@ check "paid Zen model without a key explains how to fix it" 'grep -q "no credent
 kill $FAKE 2>/dev/null; unset FAKE_KEY
 out=$(OI_OFFLINE=1 "$OI" models opus-5-5 2>&1)
 check "oi models lists the built-in snapshot offline" 'grep -q "^anthropic/claude-opus-5-5 *anthropic-messages" <<<"$out" && grep -q "^opencode/claude-opus-5-5" <<<"$out"' "$out"
+out=$(OI_OFFLINE=1 "$OI" models gpt-6.3-astra 2>&1)
+check "GPT-6.3 Astra is listed offline for OpenAI, Codex and Zen" '[ "$(grep -Ec "^(openai|codex|opencode)/gpt-6[.]3-astra +openai-responses .*audio" <<<"$out")" = 3 ]' "$out"
 out=$(OI_OFFLINE=1 "$OI" models deepseek 2>&1)
 check "DeepSeek models are built in (chat completions)" 'grep -q "^deepseek/deepseek-flash *openai-completions" <<<"$out" && grep -q "^deepseek/deepseek-v4-pro" <<<"$out"' "$out"
-mkdir -p "$T/cache/oi"; echo '{"acme":{"api":"openai-completions","base_url":"https://acme.example/v1","env":["ACME_KEY"],"models":{"acme-1":{"name":"Acme One","context":64000,"max_output":4096}}}}' > "$T/cache/oi/catalog.json"
+mkdir -p "$T/cache/oi"
+cat > "$T/cache/oi/catalog.json" <<'EOF'
+{
+  "acme":{"api":"openai-completions","base_url":"https://acme.example/v1","env":["ACME_KEY"],"models":{"acme-1":{"name":"Acme One","context":64000,"max_output":4096}}},
+  "openai":{"models":{"gpt-cached":{"efforts":["low","high"]}}}
+}
+EOF
+out=$(OI_OFFLINE=1 "$OI" -m openai/gpt-cached --effort high doctor 2>&1)
+check "new model on a built-in provider uses cached capabilities" 'grep -q "openai/gpt-cached · openai-responses · effort high" <<<"$out"' "$out"
 out=$(OI_OFFLINE=1 "$OI" -m acme/acme-1 doctor 2>&1)
 check "catalog cache merged (provider, URL, API)" 'grep -q "acme/acme-1 · openai-completions" <<<"$out" && grep -q "https://acme.example/v1" <<<"$out"' "$out"
 out=$(OI_OFFLINE=1 "$OI" -m nope/x doctor 2>&1)

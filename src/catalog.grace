@@ -1,7 +1,7 @@
 //! Model catalog with zero-JSON-parsing compiled-in built-in snapshot!
 //!
 //! Layers (later wins):
-//!   1. Compiled-in built-in snapshot (10 providers, 15 models, zero JSON parse on startup)
+//!   1. Compiled-in built-in snapshot (zero JSON parse on startup)
 //!   2. Cached catalog (~/.cache/oi/catalog.json, loaded lazily when needed)
 //!   3. User `providers` in config.json & SDK *_BASE_URL env vars
 
@@ -369,28 +369,39 @@ impl Catalog {
 
     fn init_builtin(mut self) {
         self.add_builtin_prov("anthropic", "Anthropic", API_ANTHROPIC_MESSAGES, "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY")
+        self.put_model(Model { found: true, provider: "anthropic", id: "claude-opus-5-6", name: "Claude Opus 5.6", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 4.0, cost_output: 20.0, cost_cache_read: 0.2, cost_cache_write: 5.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "anthropic", id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 2.0, cost_output: 10.0, cost_cache_read: 0.1, cost_cache_write: 2.5, fast_tier: "", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 4.0, cost_output: 20.0, cost_cache_read: 0.2, cost_cache_write: 5.0, fast_tier: "fast", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "anthropic", id: "claude-fable-5-2", name: "Claude Fable 5.2", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 8.0, cost_output: 40.0, cost_cache_read: 0.2, cost_cache_write: 10.0, fast_tier: "fast", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 2.0, cost_output: 10.0, cost_cache_read: 0.1, cost_cache_write: 2.5, fast_tier: "", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "anthropic", id: "claude-haiku-5-5", name: "Claude Haiku 5.5", api: API_ANTHROPIC_MESSAGES, base_url: "https://api.anthropic.com/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 0.1, cost_output: 0.5, cost_cache_read: 0.01, cost_cache_write: 0.125, fast_tier: "", fast_factor: 2.0 })
 
         self.add_builtin_prov("openai", "OpenAI", API_OPENAI_RESPONSES, "https://api.openai.com/v1", "OPENAI_API_KEY")
-        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "none,low,medium,high,xhigh,max", temperature: true, images: true, pdf: true, audio: false, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 2.0 })
-        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.1-terra", name: "GPT-6.1 Terra", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 400000, max_output: 128000, reasoning: true, efforts: "none,low,medium,high,xhigh", temperature: true, images: true, pdf: true, audio: false, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.3-astra", name: "GPT-6.3 Astra", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: true, cost_input: 8.0, cost_output: 40.0, cost_cache_read: 0.4, cost_cache_write: 10.0, fast_tier: "priority", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.2-astra", name: "GPT-6.2 Astra", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 8.0, cost_output: 40.0, cost_cache_read: 0.4, cost_cache_write: 10.0, fast_tier: "priority", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 2.0, cost_output: 10.0, cost_cache_read: 0.1, cost_cache_write: 2.5, fast_tier: "priority", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "openai", id: "gpt-6.1-terra", name: "GPT-6.1 Terra", api: API_OPENAI_RESPONSES, base_url: "https://api.openai.com/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "none,low,medium,high,xhigh,max", temperature: true, images: true, pdf: true, audio: false, cost_input: 1.0, cost_output: 5.0, cost_cache_read: 0.05, cost_cache_write: 1.25, fast_tier: "priority", fast_factor: 2.0 })
 
         self.add_builtin_prov("google", "Google", API_GOOGLE_GENERATIVE, "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY,GOOGLE_API_KEY,GOOGLE_GENERATIVE_AI_API_KEY")
-        self.put_model(Model { found: true, provider: "google", id: "gemini-pro-latest", name: "Gemini Pro (latest)", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high", temperature: true, images: true, pdf: true, audio: true, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
-        self.put_model(Model { found: true, provider: "google", id: "gemini-flash-latest", name: "Gemini Flash (latest)", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "minimal,low,medium,high", temperature: true, images: true, pdf: true, audio: true, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "google", id: "gemini-4-neon", name: "Gemini 4 Neon", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high,xhigh", temperature: true, images: true, pdf: true, audio: true, cost_input: 3.0, cost_output: 15.0, cost_cache_read: 0.15, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 1.8 })
+        self.put_model(Model { found: true, provider: "google", id: "gemini-4-carbon", name: "Gemini 4 Carbon", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high", temperature: true, images: true, pdf: true, audio: true, cost_input: 4.0, cost_output: 20.0, cost_cache_read: 0.2, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 1.8 })
+        self.put_model(Model { found: true, provider: "google", id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high,xhigh", temperature: true, images: true, pdf: true, audio: true, cost_input: 1.5, cost_output: 7.5, cost_cache_read: 0.075, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 1.8 })
+        self.put_model(Model { found: true, provider: "google", id: "gemini-pro-latest", name: "Gemini Pro Latest", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high", temperature: true, images: true, pdf: true, audio: true, cost_input: 2.0, cost_output: 12.0, cost_cache_read: 0.2, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 1.8 })
+        self.put_model(Model { found: true, provider: "google", id: "gemini-flash-latest", name: "Gemini Flash Latest", api: API_GOOGLE_GENERATIVE, base_url: "https://generativelanguage.googleapis.com/v1beta", context_window: 1048576, max_output: 65536, reasoning: true, efforts: "low,medium,high", temperature: true, images: true, pdf: true, audio: true, cost_input: 1.5, cost_output: 7.5, cost_cache_read: 0.15, cost_cache_write: 0.0, fast_tier: "priority", fast_factor: 2.0 })
 
         self.add_builtin_prov("opencode", "OpenCode Zen", API_OPENAI_RESPONSES, "https://opencode.ai/inference/openai/v1", "OPENCODE_API_KEY")
+        self.put_model(Model { found: true, provider: "opencode", id: "gpt-6.3-astra", name: "GPT-6.3 Astra", api: API_OPENAI_RESPONSES, base_url: "https://opencode.ai/inference/openai/v1", context_window: 1050000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: true, cost_input: 8.0, cost_output: 40.0, cost_cache_read: 0.4, cost_cache_write: 10.0, fast_tier: "priority", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "opencode", id: "claude-opus-5-6", name: "Claude Opus 5.6", api: API_ANTHROPIC_MESSAGES, base_url: "https://opencode.ai/inference/anthropic/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 4.0, cost_output: 20.0, cost_cache_read: 0.2, cost_cache_write: 5.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "opencode", id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", api: API_ANTHROPIC_MESSAGES, base_url: "https://opencode.ai/inference/anthropic/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 2.0, cost_output: 10.0, cost_cache_read: 0.1, cost_cache_write: 2.5, fast_tier: "", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "opencode", id: "claude-opus-5-5", name: "Claude Opus 5.5", api: API_ANTHROPIC_MESSAGES, base_url: "https://opencode.ai/inference/anthropic/v1", context_window: 1000000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 4.0, cost_output: 20.0, cost_cache_read: 0.2, cost_cache_write: 5.0, fast_tier: "fast", fast_factor: 2.0 })
 
         self.add_builtin_prov("deepseek", "DeepSeek", API_OPENAI_COMPLETIONS, "https://api.deepseek.com", "DEEPSEEK_API_KEY")
-        self.put_model(Model { found: true, provider: "deepseek", id: "deepseek-flash", name: "DeepSeek V4.1 Flash", api: API_OPENAI_COMPLETIONS, base_url: "https://api.deepseek.com", context_window: 1000000, max_output: 384000, reasoning: true, efforts: "low,high,max", temperature: false, images: true, pdf: false, audio: false, cost_input: 0.3, cost_output: 1.2, cost_cache_read: 0.006, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
-        self.put_model(Model { found: true, provider: "deepseek", id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", api: API_OPENAI_COMPLETIONS, base_url: "https://api.deepseek.com", context_window: 1000000, max_output: 384000, reasoning: true, efforts: "low,high,max", temperature: false, images: true, pdf: false, audio: false, cost_input: 1.32, cost_output: 3.96, cost_cache_read: 0.044, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "deepseek", id: "deepseek-flash", name: "DeepSeek V4.1 Flash 1214", api: API_OPENAI_COMPLETIONS, base_url: "https://api.deepseek.com", context_window: 1048576, max_output: 393216, reasoning: true, efforts: "low,high,max", temperature: true, images: true, pdf: false, audio: false, cost_input: 0.15, cost_output: 0.6, cost_cache_read: 0.003, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "deepseek", id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", api: API_OPENAI_COMPLETIONS, base_url: "https://api.deepseek.com", context_window: 1048576, max_output: 393216, reasoning: true, efforts: "low,high,max", temperature: true, images: false, pdf: false, audio: false, cost_input: 0.66, cost_output: 1.98, cost_cache_read: 0.022, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
 
         self.add_builtin_prov("codex", "ChatGPT subscription (Codex)", API_OPENAI_RESPONSES, "https://chatgpt.com/backend-api/codex", "")
         self.put_model(Model { found: true, provider: "codex", id: "gpt-6.2-sol", name: "GPT-6.2-Sol", api: API_OPENAI_RESPONSES, base_url: "https://chatgpt.com/backend-api/codex", context_window: 500000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
+        self.put_model(Model { found: true, provider: "codex", id: "gpt-6.3-astra", name: "GPT-6.3-Astra", api: API_OPENAI_RESPONSES, base_url: "https://chatgpt.com/backend-api/codex", context_window: 272000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: true, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "codex", id: "gpt-6.2-astra", name: "GPT-6.2-Astra", api: API_OPENAI_RESPONSES, base_url: "https://chatgpt.com/backend-api/codex", context_window: 272000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
         self.put_model(Model { found: true, provider: "codex", id: "gpt-6.1-terra", name: "GPT-6.1 Terra", api: API_OPENAI_RESPONSES, base_url: "https://chatgpt.com/backend-api/codex", context_window: 500000, max_output: 128000, reasoning: true, efforts: "low,medium,high,xhigh,max", temperature: false, images: true, pdf: true, audio: false, cost_input: 0.0, cost_output: 0.0, cost_cache_read: 0.0, cost_cache_write: 0.0, fast_tier: "", fast_factor: 2.0 })
 
@@ -474,6 +485,10 @@ impl Catalog {
                 let has_audio = doc.obj_find(mv, "audio") >= 0
                 var audio = json_util.obj_bool_or(doc, mv, "audio", false)
                 if !has_audio && images && m_api == API_GOOGLE_GENERATIVE { audio = true }
+                // Older Codex caches omitted audio even when the model accepted it.
+                if !has_audio && str.eq(pid, "codex") {
+                    audio = self.resolve_exact(pid + "/" + mid).audio
+                }
 
                 var c_in: f64 = 0.0
                 var c_out: f64 = 0.0
@@ -754,4 +769,23 @@ test "catalog builtin resolve and effort" {
     assert(z.found && z.api == API_ANTHROPIC_MESSAGES)
     assert(cat.resolve("ollama/qwen").found)
     assert(!cat.resolve("nope/x").found)
+}
+
+test "GPT-6.3 Astra resolves offline with provider-specific limits and pricing" {
+    var cat = Catalog.new()
+    let api = cat.resolve("gpt-6.3-astra")
+    assert(api.found && str.eq(api.provider, "openai") && api.api == API_OPENAI_RESPONSES)
+    assert(api.context_window == 1050000 && api.max_output == 128000)
+    assert(api.images && api.pdf && api.audio && !api.temperature)
+    assert(str.eq(api.clamp_effort("max"), "max") && api.fast_mode() == FAST_SERVICE_TIER)
+    assert(api.cost_usd(1000000, 0, 0, 1000000) == 48.0)
+    let plan = cat.resolve_exact("codex/gpt-6.3-astra")
+    assert(plan.found && plan.context_window == 272000 && plan.cost_input == 0.0)
+    assert(plan.audio && plan.reasoning && plan.fast_mode() == FAST_SERVICE_TIER)
+    let zen = cat.resolve_exact("opencode/gpt-6.3-astra")
+    assert(zen.found && zen.api == API_OPENAI_RESPONSES && str.eq(zen.base_url, "https://opencode.ai/inference/openai/v1"))
+    assert(cat.merge_json("{\"codex\":{\"models\":{\"gpt-6.3-astra\":{\"images\":true}}}}"))
+    assert(cat.resolve_exact("codex/gpt-6.3-astra").audio)
+    assert(cat.merge_json("{\"codex\":{\"models\":{\"gpt-6.3-astra\":{\"audio\":false}}}}"))
+    assert(!cat.resolve_exact("codex/gpt-6.3-astra").audio)
 }

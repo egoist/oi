@@ -1,6 +1,6 @@
 # Providers
 
-Models are named `provider/model`, such as `anthropic/claude-opus-5-5` or `openai/gpt-6.2-sol`. A bare model id resolves to its first-party provider. Run `oi models [query]` to search the catalog.
+Models are named `provider/model`, such as `anthropic/claude-opus-5-5` or `openai/gpt-6.3-astra`. A bare model id resolves to its first-party provider. Run `oi models [query]` to search the catalog.
 
 Anthropic, OpenAI, Google, DeepSeek, OpenCode Zen, OpenRouter, Ollama and LM Studio are built in and work offline. Every other provider on [models.dev](https://models.dev) works too, through oi's catalog at `https://oi.egoist.dev/v1/models.json`: models.dev's providers and models, with the API oi speaks to each and its fast tier. oi caches it and keeps it current in the background: an interactive session, `oi rpc` or `oi serve` checks for a new one at launch and when you open a model list, at most once an hour, without waiting for it. `oi models --refresh` updates the cache right away, `OI_MODELS_URL` points it elsewhere, and `OI_OFFLINE=1` turns fetching off. Providers that need an account-specific URL (Azure, Bedrock, Vertex, Cloudflare) aren't in the catalog: add them as custom providers.
 
@@ -28,7 +28,7 @@ A browser opens to sign in. In the UI, run `/login codex` (or pick the provider 
 
 ```sh
 oi login codex              # or `oi login codex --device` over SSH / headless
-oi -m codex/gpt-6.2-sol
+oi -m codex/gpt-6.3-astra
 oi login            # which subscriptions are signed in
 oi usage            # the ChatGPT plan's limits and when they reset
 oi logout codex

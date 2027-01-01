@@ -628,6 +628,8 @@ pub fn cmd_models(mut k: kernel.Kernel, rest: StrVec) -> i64 with fs.Read + fs.W
         var tags = ""
         if r.m.reasoning { tags = tags + "reasoning " }
         if r.m.images { tags = tags + "images " }
+        if r.m.pdf { tags = tags + "pdf " }
+        if r.m.audio { tags = tags + "audio " }
         if !r.cred {
             if subscription.kind_of_provider(r.m.provider) != subscription.KIND_NONE { tags = tags + "(not signed in)" }
             else { tags = tags + "(no key)" }

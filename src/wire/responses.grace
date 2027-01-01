@@ -16,6 +16,10 @@ fn media_part_json(mt: str, dt: str, name: str) -> str {
     if kind == media.KIND_IMAGE {
         return "{\"type\":\"input_image\",\"image_url\":" + json_util.quote(media.data_url(mt, dt)) + "}"
     }
+    if kind == media.KIND_AUDIO {
+        let mime = media.fmt_media_type(media.fmt_from_media_type(mt))
+        return "{\"type\":\"input_audio\",\"audio_url\":" + json_util.quote(media.data_url(mime, dt)) + "}"
+    }
     if kind == media.KIND_DOCUMENT {
         let fnm = if str.len(name) > 0 { util.basename(name) } else { "document.pdf" }
         return "{\"type\":\"input_file\",\"filename\":" + json_util.quote(fnm) + ",\"file_data\":" + json_util.quote(media.data_url(mt, dt)) + "}"
@@ -42,7 +46,9 @@ fn append_media_parts(doc: JsonDoc, arr_idx: i64, mut parts: StrVec) {
 
 pub fn build_input_json(msgs_json: str, m: catalog.Model) -> str {
     let src = m.src_str()
-    let filtered = media.filter_media_messages(msgs_json, media.MediaCaps { images: m.images, pdf: m.pdf, audio: media.AUDIO_NONE })
+    let filtered = media.filter_media_messages(msgs_json, media.MediaCaps {
+        images: m.images, pdf: m.pdf, audio: if m.audio { media.AUDIO_RESPONSES } else { media.AUDIO_NONE },
+    })
     let doc = json.parse(filtered)
     var out = StrVec.new()
     if !doc.is_valid() || doc.node_kind(0) != json_util.J_ARRAY { return "[]" }
@@ -84,7 +90,7 @@ pub fn build_input_json(msgs_json: str, m: catalog.Model) -> str {
                                     out.push("{\"type\":\"function_call_output\",\"call_id\":" + json_util.quote(cid) + ",\"output\":" + out_raw + "}")
                                 } else if str.eq(t, "text") {
                                     parts.push("{\"type\":\"input_text\",\"text\":" + json_util.quote(json_util.obj_str_or(doc, bc, "text", "")) + "}")
-                                } else if str.eq(t, "image") || str.eq(t, "document") {
+                                } else if str.eq(t, "image") || str.eq(t, "document") || str.eq(t, "audio") {
                                     let src_idx = doc.obj_find(bc, "source")
                                     if src_idx >= 0 {
                                         let p = media_part_json(
@@ -137,6 +143,15 @@ pub fn build_input_json(msgs_json: str, m: catalog.Model) -> str {
         cur = doc.node_next(cur)
     }
     json_util.rawvec_to_json(out)
+}
+
+test "Responses sends supported audio and substitutes text on incompatible models" {
+    let cat = catalog.Catalog.new()
+    let msgs = "[{\"role\":\"user\",\"content\":[{\"type\":\"audio\",\"source\":{\"media_type\":\"audio/wav\",\"data\":\"UklGRg==\"}}]}]"
+    let input = build_input_json(msgs, cat.resolve("gpt-6.3-astra"))
+    assert(str.contains(input, "\"type\":\"input_audio\",\"audio_url\":\"data:audio/wav;base64,UklGRg==\""))
+    let other = build_input_json(msgs, cat.resolve("gpt-6.2-sol"))
+    assert(str.contains(other, "audio omitted") && !str.contains(other, "UklGRg=="))
 }
 
 pub fn build(cfg: config.Config, m: catalog.Model, cred: wire_common.Credential, req: wire_common.LlmRequest) -> wire_common.WireRequest {

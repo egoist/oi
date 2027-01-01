@@ -72,7 +72,7 @@ const USAGE_TEXT: str =
     "      --yolo           approve every call, unreviewed\n" +
     "      --read-only      deny writes, shell and MCP\n" +
     "  -m, --model <ref>    provider/model (default anthropic/claude-opus-5-5), e.g.\n" +
-    "                       openai/gpt-6.2-sol, google/gemini-pro-latest, opencode/claude-opus-5-5\n" +
+    "                       openai/gpt-6.3-astra, google/gemini-pro-latest, opencode/claude-opus-5-5\n" +
     "      --effort <lvl>   low|medium|high|xhigh|max (default high)\n" +
     "      --fast           fast mode where the model has it (Claude Opus 5.5, OpenAI):\n" +
     "                       faster output at premium pricing\n" +

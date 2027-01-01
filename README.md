@@ -29,7 +29,7 @@ oi                              # terminal UI; run /provider to add an API key
 oi login codex                  # or sign in with a ChatGPT (or Grok) subscription
 oi -p "fix the failing test"    # one-shot; answer on stdout
 oi -c                           # continue the latest session in this directory
-oi -m openai/gpt-6.2-sol        # any provider/model
+oi -m openai/gpt-6.3-astra      # any provider/model
 oi serve --web                  # web UI and HTTP API on 127.0.0.1:4096 (--host: also on your network and tailnet)
 ```
 

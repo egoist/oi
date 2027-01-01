@@ -367,11 +367,13 @@ pub fn models_doc(k: i64, raw_json: str) -> str {
                     let inputs = json_util.arr_strings(d, d.obj_find(cur, "input_modalities"))
                     var imgs = false
                     var has_pdf = false
+                    var aud = false
                     var ii: i64 = 0
                     while ii < inputs.len() {
                         let s = inputs.get(ii)
                         if str.starts_with(s, "image") { imgs = true }
                         if str.eq(s, "pdf") || str.eq(s, "application/pdf") { has_pdf = true }
+                        if str.starts_with(s, "audio") { aud = true }
                         ii += 1
                     }
                     var effs = StrVec.new()
@@ -393,7 +395,8 @@ pub fn models_doc(k: i64, raw_json: str) -> str {
                                 ",\"context\":" + str.from_i64(ctx) + ",\"max_output\":128000,\"efforts\":" +
                                 json_util.strvec_to_json(effs) + ",\"temperature\":false,\"images\":" +
                                 (if imgs { "true" } else { "false" }) + ",\"pdf\":" +
-                                (if imgs || has_pdf { "true" } else { "false" }) + "}")
+                                (if imgs || has_pdf { "true" } else { "false" }) +
+                                ",\"audio\":" + (if aud { "true" } else { "false" }) + "}")
                 }
             }
             cur = d.node_next(cur)
@@ -689,6 +692,15 @@ pub fn usage_report(env: Dict, cat: catalog.Catalog, k: i64, raw: bool, cancel: 
         }
     }
     sb.finish()
+}
+
+test "Codex catalog refresh retains audio support and fixed reasoning efforts" {
+    let raw = "{\"models\":[{\"slug\":\"gpt-6.3-astra\",\"input_modalities\":[\"text\",\"image\",\"audio\"]," +
+              "\"supported_reasoning_levels\":[{\"effort\":\"max\"},{\"effort\":\"persistent\"}]}]}"
+    var cat = catalog.Catalog.new()
+    assert(cat.merge_json(models_doc(KIND_CODEX, raw)))
+    let m = cat.resolve_exact("codex/gpt-6.3-astra")
+    assert(m.audio && m.images && m.reasoning && str.eq(m.efforts, "max"))
 }
 
 test "subscription jwt login roundtrip and human_span" {

@@ -23,6 +23,7 @@ pub const KIND_AUDIO: i64    = 2
 pub const AUDIO_NONE: i64    = 0
 pub const AUDIO_WAV_MP3: i64 = 1
 pub const AUDIO_ALL: i64     = 2
+pub const AUDIO_RESPONSES: i64 = 3
 
 pub const FMT_NONE: i64 = 0
 pub const FMT_PNG: i64  = 1
@@ -494,6 +495,9 @@ pub fn supports_attachment(media_type: str, caps: MediaCaps) -> bool {
     if caps.audio == AUDIO_NONE { return false }
     if caps.audio == AUDIO_ALL { return true }
     let f = fmt_from_media_type(media_type)
+    if caps.audio == AUDIO_RESPONSES {
+        return f == FMT_WAV || f == FMT_MP3 || f == FMT_M4A || f == FMT_OGG
+    }
     str.len(fmt_openai_audio(f)) > 0
 }
 
@@ -503,6 +507,9 @@ pub fn placeholder_for(media_type: str, name: str, caps: MediaCaps) -> str {
     if k == KIND_DOCUMENT {
         if str.len(name) > 0 { return "[PDF \"" + name + "\" omitted: the current model does not accept PDFs]" }
         return "[PDF omitted: the current model does not accept PDFs]"
+    }
+    if caps.audio == AUDIO_RESPONSES {
+        return "[audio (" + media_type + ") omitted: unsupported audio format for the Responses API]"
     }
     if caps.audio == AUDIO_WAV_MP3 {
         if str.len(name) > 0 { return "[audio \"" + name + "\" (" + media_type + ") omitted: this API only accepts WAV and MP3 audio]" }
