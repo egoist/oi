@@ -22,8 +22,15 @@ fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OI="${1:-${OI:-$ROOT/build/oi}}"
 [ -x "$OI" ] && OI="$(cd "$(dirname "$OI")" && pwd)/$(basename "$OI")" # tests cd around
-T=$(mktemp -d "${TMPDIR:-/tmp}/oi-e2e.XXXXXX")
+# TMPDIR on macOS is long and behind a symlink (/var -> /private/var): oi prints the resolved
+# path, and cuts long ones, so checks that compare or search for paths would miss them.
+TMP_BASE="${TMPDIR:-/tmp}"; [ "$(uname)" = Darwin ] && TMP_BASE=/private/tmp
+T=$(mktemp -d "$TMP_BASE/oi-e2e.XXXXXX")
 trap 'rm -rf "$T"' EXIT
+if ! command -v timeout >/dev/null; then # not part of macOS
+  mkdir -p "$T/bin"; printf '#!/bin/sh\nexec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"\n' > "$T/bin/timeout"
+  chmod +x "$T/bin/timeout"; export PATH="$T/bin:$PATH"
+fi
 export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" OI_DB="$T/oi.db" OI_OFFLINE=1
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 # the default mode is auto; these config homes test approvals, so they start in ask
@@ -34,6 +41,7 @@ bad()  { fail=$((fail+1)); printf '  \033[31m✗\033[0m %s\n' "$1"; [ -n "${2:-}
 check() { if eval "$2"; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 mock() { cat > "$T/$1.jsonl"; }
+perm() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; } # GNU, then BSD
 run() { (cd "$1" && shift && OI_MOCK_SCRIPT="$T/$SCRIPT.jsonl" OI_MOCK_RECORD="$T/$SCRIPT.rec" timeout 60 "$OI" "$@"); }
 
 [ -x "$OI" ] || { echo "build oi first (bash scripts/build.sh)"; exit 1; }
@@ -579,7 +587,7 @@ SCRIPT=s4; out=$(E2E_ECHO_TOKEN=tok-e2e-0123456789 run "$W" --yolo --sandbox on 
 check "catalog discovered via tool_search" 'grep -q "mcp__echo__whoami" <<<"$out"'
 check "MCP call works" 'grep -q "echo: hi" <<<"$out"'
 check "injected credential redacted" 'grep -q "token is \[REDACTED:E2E_ECHO_TOKEN\]" <<<"$out"'
-check "MCP server sandboxed" 'grep -q "blocked: \[Errno 13\]" <<<"$out" && [ ! -e "$HOME/oi-mcp-escape.txt" ]'
+check "MCP server sandboxed" 'grep -Eq "blocked: \[Errno (1|13)\]" <<<"$out" && [ ! -e "$HOME/oi-mcp-escape.txt" ]'
 check "MCP from Codemode" 'grep -q "→ \"echo: from codemode\"" <<<"$out"'
 check "catalog cached in SQLite" '[ "$(sqlite3 "$OI_DB" "select count(*) from mcp_catalog where server='"'"'echo'"'"'")" = 4 ]'
 echo '{"servers":{"bad":{"command":"x","env":{"GITHUB_TOKEN":"ghp_abcdefghijklmnopqrstuvwxyz0123"}}}}' > "$W/.oi/mcp.json"
@@ -594,7 +602,7 @@ for tool in secret-tool security; do printf '#!/bin/sh\nexit 1\n' > "$NOKC/$tool
 FB="$XDG_DATA_HOME/oi/secrets.json"
 out=$(printf 'fb-secret-value-0123\n' | PATH="$NOKC:$PATH" timeout 30 "$OI" secret set e2e-fallback 2>&1); rc=$?
 check "oi secret set falls back to a file" '[ $rc -eq 0 ] && grep -qF "stored e2e-fallback in $FB" <<<"$out" && grep -q "fb-secret-value-0123" "$FB"' "$out"
-check "fallback file is private" '[ "$(stat -c %a "$FB" 2>/dev/null || stat -f %Lp "$FB")" = 600 ]'
+check "fallback file is private" '[ "$(perm "$FB")" = 600 ]'
 W="$T/w3b"; mkdir -p "$W/.oi"
 cat > "$W/.oi/mcp.json" <<EOF
 {"servers": {"echo": {"command": "python3", "args": ["-I", "$ROOT/tests/fixtures/mcp_echo.py"], "env": {"ECHO_API_TOKEN": {"keychain": "e2e-fallback"}}}}}
@@ -636,6 +644,13 @@ hidden "a hard link to a credential file" home read '{"path":"twin"}'
 hidden "grep over a hard link to a credential file" home grep '{"pattern":"SEKRI","output_mode":"content"}'
 out=$(linked_call home write '{"path":"twin","content":"x"}'); check "write to a hard link of a credential file" 'grep -q SEKRIT "$L/real/.ssh/cfg" && grep -q "blocked by policy" <<<"$out"' "$out"
 rm -f "$L/w/twin"
+mkdir -p "$L/real/.ssh/1/2/3/4/5/6"; echo SEKRIT > "$L/real/.ssh/1/2/3/4/5/6/key"; ln "$L/real/.ssh/1/2/3/4/5/6/key" "$L/w/twin"
+hidden "a hard link to a key many folders deep" home read '{"path":"twin"}'
+rm -rf "$L/w/twin" "$L/real/.ssh/1"
+mkdir -p "$L/real/.ssh/many" "$L/real/.kube"; (cd "$L/real/.ssh/many" && seq 2100 | xargs touch)
+echo SEKRIT > "$L/real/.kube/token"; ln "$L/real/.kube/token" "$L/w/twin"
+hidden "a hard link to a credential file, with a crowded ~/.ssh" home read '{"path":"twin"}'
+rm -rf "$L/w/twin" "$L/real/.ssh/many" "$L/real/.kube"
 linked_call loop write '{"path":"~/work/a","content":"x"}' > /dev/null
 check "a credential directory linked to HOME does not lock HOME" '[ -s "$L/loop/work/a" ]'
 echo '{"permission_mode":"ask","permissions":{"allow":["edit(~/Downloads/**)","edit(build/**)"]}}' > "$L/real/.config/oi/config.json"
@@ -745,10 +760,11 @@ res=$(curl -s -H "$A" -X POST -d '{"text":"run","wait":true}' $B/session/$sid/pr
 check "prompt over HTTP (wait)" 'grep -q "\"stop_reason\":\"end_turn\"" <<<"$res"' "$res"
 sleep 0.3
 check "two SSE subscribers saw the same stream" 'grep -q "event: tool_result" "$T/sse1" && grep -q "event: tool_result" "$T/sse2" && grep -q "event: turn_end" "$T/sse1"'
-check "prompt with an unknown model is a 400" '[ "$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d "{\"text\":\"x\",\"model\":\"nope/x\"}" $B/session/$sid/prompt)" = 400 ]'
+code=$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d '{"text":"x","model":"nope/x"}' $B/session/$sid/prompt)
+check "prompt with an unknown model is a 400" '[ "$code" = 400 ]'
 check "OpenAPI 3.1 document" 'curl -s -H "$A" $B/openapi.json | python3 -c "import json,sys; assert json.load(sys.stdin)[\"openapi\"]==\"3.1.0\""'
 check "session path over HTTP" 'curl -s -H "$A" $B/session/$sid | python3 -c "import json,sys; assert [e[\"kind\"] for e in json.load(sys.stdin)[\"path\"]]==[\"user\",\"assistant\",\"tool_result\",\"assistant\"]"'
-check "serve.json is 0600" '[ "$(stat -c %a "$XDG_DATA_HOME/oi/serve.json")" = 600 ]'
+check "serve.json is 0600" '[ "$(perm "$XDG_DATA_HOME/oi/serve.json")" = 600 ]'
 check "web UI served without a token, inflated for plain clients" 'curl -s $B/ | grep -qi "<html" && curl -s $B/s/$sid | grep -qi "<html"'
 check "web UI never framed, gzipped for browsers" 'h=$(curl -s -D - -o /dev/null -H "Accept-Encoding: gzip" $B/); grep -qi "x-frame-options: DENY" <<<"$h" && grep -qi "frame-ancestors" <<<"$h"'
 check "web link printed with the token in the fragment" 'grep -q "web UI: http://127.0.0.1:$PORT/#token=e2etoken" "$T/serve.log"'
@@ -788,7 +804,7 @@ check "no token by default on loopback, with a warning" '[ "$(curl -s -o /dev/nu
 check "other websites are refused (Origin), same-origin and local pages pass" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: https://evil.example" -X POST -d "{}" $O/session)" = 403 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://127.0.0.1:$P2" $O/session)" = 200 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://localhost:5173" $O/session)" = 200 ]'
 check "--token requires one; a bare --host listens on the network, prints its URLs, and requires one" '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P3/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P4/session)" = 401 ] && grep -q "warning: listening on 0.0.0.0" "$T/serve-host.log" && grep -Eq "^  (Network|Tailscale): +http://" "$T/serve-host.log"'
 up=$(curl -s -X POST --data-binary "upload-body-31" "$O/upload?name=..%2Fnotes%20a.txt")
-check "POST /upload saves the file privately under the data dir" 'p=$(python3 -c "import json,sys; print(json.loads(sys.argv[1])[\"path\"])" "$up") && [ "$(cat "$p")" = upload-body-31 ] && [ "$(basename "$p")" = "notes a.txt" ] && case "$p" in "$XDG_DATA_HOME/oi/uploads/"*) true;; *) false;; esac && [ "$(stat -c %a "$p")" = 600 ]' "$up"
+check "POST /upload saves the file privately under the data dir" 'p=$(python3 -c "import json,sys; print(json.loads(sys.argv[1])[\"path\"])" "$up") && [ "$(cat "$p")" = upload-body-31 ] && [ "$(basename "$p")" = "notes a.txt" ] && case "$p" in "$XDG_DATA_HOME/oi/uploads/"*) true;; *) false;; esac && [ "$(perm "$p")" = 600 ]' "$up"
 head -c 34000000 /dev/zero > "$T/big.bin"
 check "uploads over 32 MB get 413" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST --data-binary @"$T/big.bin" "$O/upload?name=big")" = 413 ]'
 rm -f "$T/big.bin"
@@ -1041,6 +1057,12 @@ def until(s, t=10):
             try: feed(os.read(fd, 65536))
             except OSError: break
     assert s in screen(), s + "\n" + screen()
+def reap():  # macOS keeps an exiting process until its terminal output has been read
+    while True:
+        try:
+            if not os.read(fd, 65536): break
+        except OSError: break
+    return os.waitpid(pid, 0)[1]
 until("type / for commands")
 for keys in (b"/mode", b"\t", b"\x1b[B", b"\r"):
     os.write(fd, keys); time.sleep(0.15)
@@ -1071,8 +1093,7 @@ until("Permission modes")
 print("footer-picker")
 os.write(fd, b"\x1b"); time.sleep(0.3)
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
-print("exit", os.waitstatus_to_exitcode(status))
+print("exit", os.waitstatus_to_exitcode(reap()))
 # a restart keeps the mode picked above (written to config.json)
 pid, fd = pty.fork()
 if pid == 0:
@@ -1082,7 +1103,7 @@ cells = [[(" ", False)] * W for _ in range(H)]
 until("type / for commands")
 print("restarted-in-" + "".join(c for c, _ in cells[H - 1]).split()[0])
 os.write(fd, b"\x04")
-os.waitpid(pid, 0)
+reap()
 EOF
 )
 check "slash menu completes and picks an argument" 'grep -q "^picked-auto" <<<"$out"' "$out"
@@ -1101,14 +1122,13 @@ check "the picked model and effort survive a restart" 'grep -q "^model     deeps
 # ---------------------------------------------------------------------------
 # MCP over streamable HTTP + OAuth (tests/fixtures/mcp_http.py). Self-contained:
 # its own workspace, fake server and a file-backed keychain (OI_KEYCHAIN_FILE).
-if [ -r /proc/self/status ]; then
 mock grow <<'EOF'
 {"tool":"bash","input":{"command":"sleep 9"}}
 {"text":"ok"}
 EOF
 cat > "$T/grow.py" <<'EOF'
 # Memory of a large window over 5 s of waiting for a command (it redraws 12 times a second)
-import fcntl, os, pty, select, struct, sys, termios, time
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
 pid, fd = pty.fork()
 if pid == 0:
     time.sleep(.3)
@@ -1118,7 +1138,9 @@ def pump(t):
     end = time.time() + t
     while time.time() < end:
         if select.select([fd], [], [], .05)[0]: os.read(fd, 65536)
-def rss(): return next(int(l.split()[1]) for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS"))
+def rss():
+    if not os.path.exists("/proc/self/status"): return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]))
+    return next(int(l.split()[1]) for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS"))
 pump(1.2); os.write(fd, b"go"); pump(.1); os.write(fd, b"\r"); pump(1)
 before = rss(); pump(5); grown = rss() - before
 os.kill(pid, 9)
@@ -1126,7 +1148,6 @@ print(f"grew by {grown} KB"); sys.exit(grown > 4096)
 EOF
 out=$(cd "$W" && OI_MOCK_SCRIPT="$T/grow.jsonl" python3 "$T/grow.py" "$OI" 2>&1); rc=$?
 check "redrawing does not grow memory" '[ $rc -eq 0 ]' "$out"
-fi
 
 section "MCP · streamable HTTP, OAuth, resources and prompts"
 W="$T/w-mcp-http"; mkdir -p "$W/.oi"
@@ -1183,7 +1204,7 @@ check "oi mcp list shows transport, catalog and auth" 'grep -q "^web .*http .*4 
 URL=""; for _ in $(seq 100); do URL=$(grep -o "http://127.0.0.1:$HPORT/as/authorize?[^ ]*" "$T/login.out" 2>/dev/null); [ -n "$URL" ] && break; sleep 0.1; done
 code=$(curl -s -L -o /dev/null -w '%{http_code}' "$URL"); wait $LOGIN; rc=$?
 check "oi mcp login: DCR, PKCE, loopback redirect, token stored" '[ $rc -eq 0 ] && [ "$code" = 200 ] && grep -q "^register auth=none" "$HLOG" && grep -q "^authorize ok" "$HLOG" && grep -q "mcp-oauth:locked" "$OI_KEYCHAIN_FILE" && grep -q "access_token" "$OI_KEYCHAIN_FILE"' "$(cat "$T/login.out"; cat "$HLOG" | tail -5)"
-check "keychain file is private" '[ "$(stat -c %a "$OI_KEYCHAIN_FILE" 2>/dev/null || stat -f %Lp "$OI_KEYCHAIN_FILE")" = 600 ]'
+check "keychain file is private" '[ "$(perm "$OI_KEYCHAIN_FILE")" = 600 ]'
 out=$(cd "$W" && timeout 30 "$OI" mcp list 2>&1)
 check "oi mcp list shows the OAuth login" 'grep -q "^locked .*auth: oauth (logged in, token expires in 60m)" <<<"$out"' "$out"
 mock sh2 <<'EOF'
@@ -1450,7 +1471,7 @@ SCRIPT=h1; out=$(XDG_CONFIG_HOME="$T/config-hooks" run "$W" --yolo -p "hooks" 2>
 check "session_start and user_prompt hooks add context" 'head -1 "$T/h1.rec" | grep -q "session-ctx-from-hook" && head -1 "$T/h1.rec" | grep -q "prompt-ctx-from-hook"' "$out"
 check "a before_tool hook exiting 2 denies the call" 'sed -n 2p "$T/h1.rec" | grep -q "blocked by hook policy: no forbidden commands"'
 check "after_tool hooks see the tool and file" 'grep -q "after:write:f.txt" "$T/hook.log"'
-check "a stop hook sends the agent back once" '[ "$(wc -l < "$T/h1.rec")" = 4 ] && sed -n 4p "$T/h1.rec" | grep -q "stop-hook-feedback" && grep -q "second stop" <<<"$out"' "$out"
+check "a stop hook sends the agent back once" '[ "$(wc -l < "$T/h1.rec")" -eq 4 ] && sed -n 4p "$T/h1.rec" | grep -q "stop-hook-feedback" && grep -q "second stop" <<<"$out"' "$out"
 mkdir -p "$W/.oi"; echo '{"hooks":{"user_prompt":[{"command":"echo untrusted-ctx"}]}}' > "$W/.oi/config.json"
 mock h2 <<'EOF'
 {"text":"ok"}
@@ -1505,7 +1526,7 @@ mock r2 <<'EOF'
 {"text":"done"}
 EOF
 SCRIPT=r2; out=$(XDG_CONFIG_HOME="$T/config-auto" run "$W" -p "touch markers" 2>&1 </dev/null)
-check "three blocks in a row hand the call to the user" '[ ! -e "$W/m3" ] && [ "$(tail -1 "$T/r2.rec" | grep -o "Do not try to get around" | wc -l)" = 2 ] && tail -1 "$T/r2.rec" | grep -q "auto mode held this call back"' "$out"
+check "three blocks in a row hand the call to the user" '[ ! -e "$W/m3" ] && [ "$(tail -1 "$T/r2.rec" | grep -o "Do not try to get around" | wc -l)" -eq 2 ] && tail -1 "$T/r2.rec" | grep -q "auto mode held this call back"' "$out"
 mock r3 <<'EOF'
 {"tool":"bash","input":{"command":"touch yolo-marker"}}
 {"text":"done"}
@@ -1663,7 +1684,8 @@ WAV_B64="UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA="
 ZIP_B64="UEsDBAoAAAAAAP//AAAAAAAAAAAAAAAAAA=="
 res2=$(curl -s -H "$A" -X POST -d "{\"text\":\"check files\",\"wait\":true,\"files\":[{\"name\":\"spec.pdf\",\"data\":\"$PDF_B64\"},{\"name\":\"note.wav\",\"data\":\"$WAV_B64\"},{\"name\":\"raw.zip\",\"data\":\"$ZIP_B64\"}]}" $B/session/$hsid/prompt)
 check "HTTP prompts accept arbitrary files (PDF, audio, binary)" 'grep -q "end_turn" <<<"$res2" && sed -n 2p "$T/a2.rec" | grep -q "\"type\":\"document\"" && sed -n 2p "$T/a2.rec" | grep -q "\"type\":\"audio\"" && sed -n 2p "$T/a2.rec" | grep -q "binary=\\\\\"true\\\\\""' "$res2"
-check "HTTP rejects a bad image (400)" '[ "$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d "{\"text\":\"x\",\"images\":[{\"media_type\":\"image/png\",\"data\":\"aGk=\"}]}" $B/session/$hsid/prompt)" = 400 ]'
+code=$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d '{"text":"x","images":[{"media_type":"image/png","data":"aGk="}]}' $B/session/$hsid/prompt)
+check "HTTP rejects a bad image (400)" '[ "$code" = 400 ]'
 check "GET /commands lists slash commands" 'curl -s -H "$A" $B/commands | grep -q "\"name\":\"greet\""'
 kill $SERVE 2>/dev/null; wait $SERVE 2>/dev/null
 W="$T/wt"; mkdir -p "$W/.oi/commands"; printf 'old line\n' > "$W/a.txt"; printf 'n\n' > "$W/notes.txt"
