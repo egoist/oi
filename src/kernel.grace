@@ -101,6 +101,8 @@ const HOST_OP_LLM: i64   = 2
 // ---- Options & Public Result Types ---------------------------------------------
 
 pub struct OpenOptions {
+    // Only the CLI can re-exec itself as the sandbox helper.
+    pub cli_exe: str,
     pub load_library: bool,
     pub load_catalog_cache: bool,
     pub resolve_model: bool,
@@ -108,7 +110,7 @@ pub struct OpenOptions {
 }
 
 pub fn default_open_options() -> OpenOptions {
-    OpenOptions { load_library: true, load_catalog_cache: true, resolve_model: true, for_replay: false }
+    OpenOptions { cli_exe: "", load_library: true, load_catalog_cache: true, resolve_model: true, for_replay: false }
 }
 
 pub struct OpenResult {
@@ -419,11 +421,6 @@ pub struct Kernel {
 
 // ---- Helpers -------------------------------------------------------------------
 
-pub fn is_oi_binary(path: str) -> bool {
-    let base = util.basename(path)
-    str.eq(base, "oi") || str.starts_with(base, "oi-") || str.starts_with(base, "oi.")
-}
-
 pub fn step_warn_threshold(max_steps: i64) -> i64 {
     var t = max_steps / 5
     if t < 1 { t = 1 }
@@ -631,8 +628,7 @@ pub fn open_with_owned(take env: Dict, cfg_in: config.Config, opts: OpenOptions)
     }
 
     let helper_env = util.env_get(env, "OI_SANDBOX_HELPER")
-    let raw_exe = sys.self_exe()
-    let self_exe = if str.len(helper_env) > 0 { helper_env } else if is_oi_binary(raw_exe) { raw_exe } else { "" }
+    let self_exe = if str.len(helper_env) > 0 { helper_env } else { util.str_clone(opts.cli_exe) }
 
     var pool = scope.ScopePool.new()
     let base_id = pool.create_root("", cfg.cwd, catalog.clone_model(model), cfg.effort, cfg.fast, scope.default_policy())
@@ -1658,9 +1654,7 @@ impl Kernel {
         let cmd = self.cfg.hook_cmds.get(idx)
         let ev = self.hook_runs[hi].ev
         let sc = self.hook_runs[hi].scope_id
-        var ans = self.hook_runs[hi].ans
-        let notice = hooks.fold_shell_result(ev, cmd, r, mut ans)
-        self.hook_runs[hi].ans = ans
+        let notice = hooks.fold_shell_result(ev, cmd, r, mut self.hook_runs[hi].ans)
         if str.len(notice) > 0 { self.notice_for(sc, notice) }
         self.hook_runs[hi].shell_pos += 1
         self.step_hook_run(hid)
@@ -1682,9 +1676,7 @@ impl Kernel {
                 self.notice_for(sc, msg)
             }
         } else if str.len(text) > 0 {
-            var ans = self.hook_runs[hi].ans
-            hooks.merge_json(mut ans, text)
-            self.hook_runs[hi].ans = ans
+            hooks.merge_json(mut self.hook_runs[hi].ans, text)
         }
         self.finish_hook_run(hid)
     }
@@ -2092,7 +2084,6 @@ impl Kernel {
                         di += 1
                     }
                     self.turns[ti].path.append_from(delta.events)
-                    store.release_events(delta.events)
                     self.turns[ti].built_ev_count = self.turns[ti].path.len()
                     if self.turns[ti].path.len() > 0 {
                         util.release(self.turns[ti].built_last_id)
@@ -2101,15 +2092,12 @@ impl Kernel {
                     can_inc = true
                 } else {
                     self.turns[ti].path.append_from(delta.events)
-                    store.release_events(delta.events)
                 }
             } else {
-                store.release_events(self.turns[ti].path)
                 self.turns[ti].path = delta.events
             }
         } else {
             let full_path = self.store.head_path(sid)
-            store.release_events(self.turns[ti].path)
             self.turns[ti].path = full_path
         }
 
@@ -2395,7 +2383,6 @@ impl Kernel {
                 return
             }
             let est = self.estimate_input(sc, p)
-            store.release_events(self.turns[ti].path)
             self.turns[ti].path = p
             self.turns[ti].estimate = est
         }
@@ -2490,9 +2477,7 @@ impl Kernel {
         let delta = self.store.path_since(s.sid, prev_last)
         if delta.connected {
             self.turns[ti].path.append_from(delta.events)
-            store.release_events(delta.events)
         } else {
-            store.release_events(self.turns[ti].path)
             self.turns[ti].path = delta.events
         }
         var mb = context.builder_for(self.turns[ti].path)
@@ -3133,7 +3118,6 @@ impl Kernel {
         self.turns[ti].tools_json = ""
         self.turns[ti].cached_sys_prompt = ""
         self.turns[ti].cached_tools_json = ""
-        store.release_events(self.turns[ti].path)
         self.turns[ti].path = store.empty_event_list()
         self.turns[ti].msg_builder = context.MsgBuilder.new()
     }

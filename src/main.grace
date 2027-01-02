@@ -873,6 +873,7 @@ fn run_main() -> i64 with fs.Read + fs.Write {
     let store_only = str.eq(cli.cmd, "sessions") || str.eq(cli.cmd, "log") || str.eq(cli.cmd, "rewind") || str.eq(cli.cmd, "checkpoint")
     let light_cmd = store_only || str.eq(cli.cmd, "mcp") || str.eq(cli.cmd, "login") || str.eq(cli.cmd, "logout") || str.eq(cli.cmd, "usage")
     let open_opts = kernel.OpenOptions {
+        cli_exe: sys.self_exe(),
         load_catalog_cache: !light_cmd && !str.eq(cli.cmd, "models"),
         load_library: !light_cmd && !str.eq(cli.cmd, "models"),
         resolve_model: !store_only && !str.eq(cli.cmd, "login") && !str.eq(cli.cmd, "logout") && !str.eq(cli.cmd, "usage") && !str.eq(cli.cmd, "mcp"),

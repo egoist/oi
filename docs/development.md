@@ -4,15 +4,17 @@
 
 oi is written in [Grace](https://github.com/egoist/grace) with pure-Grace SQLite (`std.sqlite`), TLS/HTTP/SSE (`std.http`, `std.sse`), regex (`std.regex_pure`), and sandbox (`std.sandbox`), plus vendored `quickjs-ng` for plugins and Codemode.
 
+Run `mise install` to install Grace 0.5.8, pinned in `mise.toml`. The build and release scripts prefer this version. Without mise, they look for Grace 0.5.8 or later in `../grace/build/grace` and then on `PATH`.
+
 ```sh
-bash scripts/build.sh --release                        # native release build: build/oi + build/lib/liboi.so + build/include/oi.h
+bash scripts/build.sh --release                        # native build/oi (linux-x64 also builds liboi.so and oi.h)
 bash scripts/build.sh --release --target macos-arm64   # cross-compile (linux-x64, linux-arm64, macos-arm64, windows-x64, windows-arm64)
 bash scripts/build.sh --dev                            # debug build
-grace test src/main.grace                              # unit tests
+mise exec -- grace test src/main.grace                 # unit tests
 bash tests/e2e.sh ./build/oi                           # end-to-end tests (offline, no API key)
 ```
 
-Set `OI_VERSION=1.2.3` to stamp a release version and `GRACE=/path/to/grace` to pick a specific compiler binary.
+Set `GRACE=/path/to/grace` to select a specific compiler and `OI_VERSION=1.2.3` to stamp a release version.
 
 ## Web UI
 

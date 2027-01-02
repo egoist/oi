@@ -98,6 +98,7 @@ fn run_variant(
 
     var opts = kernel.default_open_options()
     opts.for_replay = true
+    opts.cli_exe = base.self_exe
     var res_open = kernel.open_with(base.env, cfg, opts)
     if !res_open.ok {
         return Variant {

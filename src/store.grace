@@ -4,7 +4,6 @@
 //! WAL mode, `sqlite3` CLI interoperable). Fast-path skips schema DDL when an existing
 //! database is already at v4, and initializes new databases in a single transaction.
 
-use __mem
 use std.str
 use std.sys
 use std.fs
@@ -196,31 +195,6 @@ pub fn empty_session_list() -> SessionList {
     }
 }
 
-/// Frees a list that Grace does not free, because it was in a struct field.
-pub fn release_events(list: EventList) {
-    let box = __mem.ptr_of(list)
-    var columns = (box as EventList)
-    release_columns(mut columns)
-    util.release_box(box)
-}
-
-fn own_strs(take v: StrVec) -> StrVec { v }
-fn own_ints(take v: Vec[i64]) -> Vec[i64] { v }
-
-// Grace frees what it takes out of a struct
-fn release_columns(mut l: EventList) {
-    let _a = own_strs(take l.ids); l.ids = 0 as StrVec
-    let _b = own_strs(take l.parent_ids); l.parent_ids = 0 as StrVec
-    let _c = own_strs(take l.session_ids); l.session_ids = 0 as StrVec
-    let _d = own_ints(take l.ts_nss); l.ts_nss = 0 as Vec[i64]
-    let _e = own_strs(take l.kinds); l.kinds = 0 as StrVec
-    let _f = own_strs(take l.plugin_ids); l.plugin_ids = 0 as StrVec
-    let _g = own_ints(take l.tokens_ins); l.tokens_ins = 0 as Vec[i64]
-    let _h = own_ints(take l.tokens_outs); l.tokens_outs = 0 as Vec[i64]
-    let _i = own_ints(take l.tainteds); l.tainteds = 0 as Vec[i64]
-    let _j = own_strs(take l.payloads); l.payloads = 0 as StrVec
-}
-
 impl EventList {
     /// Frees the contents, for a list that is about to be replaced.
     pub fn clear(mut self) {
@@ -269,24 +243,6 @@ impl EventList {
 impl SessionList {
     pub fn len(self) -> i64 { self.ids.len() }
 
-    pub fn append_from(mut self, other: EventList) {
-        let n = other.len()
-        var i: i64 = 0
-        while i < n {
-            self.ids.push(other.ids.get(i))
-            self.parent_ids.push(other.parent_ids.get(i))
-            self.session_ids.push(other.session_ids.get(i))
-            self.ts_nss.push(other.ts_nss[i])
-            self.kinds.push(other.kinds.get(i))
-            self.plugin_ids.push(other.plugin_ids.get(i))
-            self.tokens_ins.push(other.tokens_ins[i])
-            self.tokens_outs.push(other.tokens_outs[i])
-            self.tainteds.push(other.tainteds[i])
-            self.payloads.push(other.payloads.get(i))
-            i += 1
-        }
-    }
-
     pub fn get(self, i: i64) -> SessionInfo {
         SessionInfo {
             found: true,
@@ -322,32 +278,24 @@ fn read_session_list(mut rows: SqliteRows) -> SessionList {
     var out = empty_session_list()
     var r: i64 = 0
     while r < rows.len() {
-        push_col(mut out.ids, rows, r, 0)
+        out.ids.push(rows.str(r, 0))
         out.created_nss.push(rows.i64(r, 1))
-        push_col(mut out.heads, rows, r, 2)
-        push_col(mut out.cwds, rows, r, 3)
-        push_col(mut out.titles, rows, r, 4)
+        out.heads.push(rows.str(r, 2))
+        out.cwds.push(rows.str(r, 3))
+        out.titles.push(rows.str(r, 4))
         out.n_eventss.push(rows.i64(r, 5))
-        push_col(mut out.parent_sessions, rows, r, 6)
-        push_col(mut out.spawn_events, rows, r, 7)
-        push_col(mut out.agents, rows, r, 8)
+        out.parent_sessions.push(rows.str(r, 6))
+        out.spawn_events.push(rows.str(r, 7))
+        out.agents.push(rows.str(r, 8))
         r += 1
     }
     rows.free()
     out
 }
 
-/// Appends a text column. `rows.str` hands out a copy that Grace does not free.
-fn push_col(mut out: StrVec, rows: SqliteRows, r: i64, c: i64) {
-    let t = rows.str(r, c)
-    out.push(t)
-    util.release(t)
-}
-
 fn read_event_row(rows: SqliteRows, r: i64) -> Event {
     let payload = rows.str(r, 9)
     let text = util.valid_utf8(payload) // events saved by oi <= 0.2.0 can hold raw bytes
-    util.release(payload)
     Event {
         found: true,
         id: rows.str(r, 0),
@@ -368,19 +316,18 @@ fn read_event_list(mut rows: SqliteRows) -> EventList {
     var out = empty_event_list()
     var r: i64 = 0
     while r < rows.len() {
-        push_col(mut out.ids, rows, r, 0)
-        push_col(mut out.parent_ids, rows, r, 1)
-        push_col(mut out.session_ids, rows, r, 2)
+        out.ids.push(rows.str(r, 0))
+        out.parent_ids.push(rows.str(r, 1))
+        out.session_ids.push(rows.str(r, 2))
         out.ts_nss.push(rows.i64(r, 3))
-        push_col(mut out.kinds, rows, r, 4)
-        push_col(mut out.plugin_ids, rows, r, 5)
+        out.kinds.push(rows.str(r, 4))
+        out.plugin_ids.push(rows.str(r, 5))
         out.tokens_ins.push(rows.i64(r, 6))
         out.tokens_outs.push(rows.i64(r, 7))
         out.tainteds.push(rows.i64(r, 8))
         let payload = rows.str(r, 9)
         let text = util.valid_utf8(payload)
         out.payloads.push(text)
-        util.release(payload)
         r += 1
     }
     rows.free()
@@ -873,9 +820,7 @@ impl Store {
         var r = st.query()
         var ok = false
         if r.len() > 0 {
-            let p = r.str(0, 0)
-            ok = str.len(p) > 0
-            util.release(p)
+            ok = str.len(r.str(0, 0)) > 0
         }
         r.free()
         ok
@@ -899,17 +844,12 @@ impl Store {
             let _ = st.arg_str(cur)
             var r = st.query()
             if r.len() == 0 { r.free(); break }
-            let k = r.str(0, 4)
-            let matched = str.eq(k, kind)
-            util.release(k)
-            if matched {
+            if str.eq(r.str(0, 4), kind) {
                 let ev = read_event_row(r, 0)
                 r.free()
                 return ev
             }
-            let pid = r.str(0, 1)
-            cur_buf.set(0, pid)
-            util.release(pid)
+            cur_buf.set(0, r.str(0, 1))
             r.free()
             guard += 1
         }
@@ -934,19 +874,18 @@ impl Store {
                 r.free()
                 break
             }
-            push_col(mut rev.ids, r, 0, 0)
-            push_col(mut rev.parent_ids, r, 0, 1)
-            push_col(mut rev.session_ids, r, 0, 2)
+            rev.ids.push(r.str(0, 0))
+            rev.parent_ids.push(r.str(0, 1))
+            rev.session_ids.push(r.str(0, 2))
             rev.ts_nss.push(r.i64(0, 3))
-            push_col(mut rev.kinds, r, 0, 4)
-            push_col(mut rev.plugin_ids, r, 0, 5)
+            rev.kinds.push(r.str(0, 4))
+            rev.plugin_ids.push(r.str(0, 5))
             rev.tokens_ins.push(r.i64(0, 6))
             rev.tokens_outs.push(r.i64(0, 7))
             rev.tainteds.push(r.i64(0, 8))
             let payload = r.str(0, 9)
             let text = util.valid_utf8(payload)
             rev.payloads.push(text)
-            util.release(payload)
             r.free()
             cur_idx = rev.len() - 1
             let pid = rev.parent_ids.get(cur_idx)
@@ -1134,14 +1073,28 @@ test "store append path rewind fork and mcp catalog" {
     assert(str.starts_with(sid, "s_"))
     let e1 = s.append(sid, "user", "{\"text\":\"a\"}", "", 0, 0, false)
     assert(e1.found)
+    assert(!s.head_has_parent(sid))
+    var path = s.head_path(sid)
     let e2 = s.append(sid, "assistant", "{}", "", 10, 5, false)
     assert(e2.found)
+    assert(s.head_has_parent(sid))
+    assert(str.eq(s.latest_event_on_head_path(sid, "user").id, e1.id))
+    {
+        let delta = s.path_since(sid, e1.id)
+        assert(delta.connected && delta.events.len() == 1)
+        path.append_from(delta.events)
+    }
+    // Appended columns must remain valid after the delta is dropped.
+    assert(path.len() == 2 && str.eq(path.ids.get(1), e2.id))
+    assert(str.eq(path.payloads.get(1), "{}") && path.tokens_ins[1] == 10)
     assert(s.head_path(sid).len() == 2)
     assert(s.set_head(sid, e1.id) == 0)
     let e3 = s.append(sid, "user", "{\"text\":\"b\"}", "", 0, 0, false)
     assert(e3.found)
-    let p = s.head_path(sid)
-    assert(p.len() == 2 && str.eq(p.payloads.get(1), "{\"text\":\"b\"}"))
+    let branch = s.path_since(sid, e2.id)
+    assert(!branch.connected)
+    path = branch.events
+    assert(path.len() == 2 && str.eq(path.payloads.get(1), "{\"text\":\"b\"}"))
     assert(s.all_events(sid).len() == 3)
     assert(s.set_head("other", e1.id) == 1)
 

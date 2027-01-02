@@ -16,20 +16,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -z "${GRACE:-}" ]; then
-    if [ -x "$ROOT/../grace/build/grace" ]; then
-        GRACE="$ROOT/../grace/build/grace"
-    else
-        GRACE=grace
-    fi
-fi
-# Older compilers do not fail on today's sources: they loop and fill the memory
-MIN_GRACE=0.5.7
-have="$("$GRACE" --version 2>/dev/null | awk '{print $2; exit}')" || true
-if [ "$(printf '%s\n' "$MIN_GRACE" "${have:-0}" | sort -V | head -1)" != "$MIN_GRACE" ]; then
-    echo "build: oi needs Grace $MIN_GRACE or later, but $GRACE is ${have:-not installed}. Set GRACE=/path/to/grace." >&2
-    exit 1
-fi
+source "$ROOT/scripts/grace.sh"
 
 detect_host_target() {
     local os arch

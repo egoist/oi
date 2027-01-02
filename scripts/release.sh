@@ -166,16 +166,7 @@ done
 
 # ---- Locate tools & preflight checks ----
 
-if [ -z "${GRACE:-}" ]; then
-    if [ -x "$ROOT/../grace/build/grace" ]; then
-        GRACE="$ROOT/../grace/build/grace"
-    elif command -v grace >/dev/null 2>&1; then
-        GRACE="$(command -v grace)"
-    else
-        die "grace compiler not found (set GRACE=/path/to/grace or install grace on PATH)"
-    fi
-fi
-export GRACE
+source "$ROOT/scripts/grace.sh"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then

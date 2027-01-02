@@ -56,7 +56,9 @@ mock s1 <<'EOF'
 {"tool":"read","input":{"path":"~/.ssh/id_ed25519"}}
 {"text":"Done."}
 EOF
-SCRIPT=s1; out=$(E2E_SECRET_TOKEN=supersecret-e2e-value run "$W" --yolo --sandbox on -p "make hello" 2>&1); rc=$?
+# A custom build output name must still re-exec the CLI to sandbox children.
+cp "$OI" "$T/custom-cli"
+SCRIPT=s1; out=$(OI="$T/custom-cli" E2E_SECRET_TOKEN=supersecret-e2e-value run "$W" --yolo --sandbox on -p "make hello" 2>&1); rc=$?
 check "turn completes (exit 0)" '[ $rc -eq 0 ]' "$out"
 check "write + edit applied" '[ "$(cat "$W/hello.txt")" = "$(printf "hello\nline 2")" ]'
 check "credential store write denied, even in yolo" 'grep -q "writing .*/.ssh/oi-e2e is blocked by policy" <<<"$out" && [ ! -e "$HOME/.ssh/oi-e2e" ]'
@@ -826,7 +828,9 @@ kill $S2 $S3 $S4 2>/dev/null; wait $S2 $S3 $S4 2>/dev/null
 
 section "M3 · liboi C ABI"
 LIBDIR="$ROOT/build/lib"
-if [ -f "$LIBDIR/liboi.so" ] || [ -f "$LIBDIR/liboi.dylib" ]; then
+# Cross-compiling linux-x64 can leave liboi.so on a different host.
+if { [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] && [ -f "$LIBDIR/liboi.so" ]; } ||
+   { [ "$(uname -s)" = Darwin ] && [ -f "$LIBDIR/liboi.dylib" ]; }; then
   cc -o "$T/c_abi_test" "$ROOT/tests/c_abi_test.c" -L"$LIBDIR" -loi -Wl,-rpath,"$LIBDIR"
   mock s7 <<'EOF'
 {"text":"Hi from C.","tool":"bash","input":{"command":"echo c-abi"}}
@@ -835,7 +839,7 @@ EOF
   mkdir -p "$T/w6"; out=$(OI_SANDBOX_HELPER="$OI" OI_MOCK_SCRIPT="$T/s7.jsonl" "$T/c_abi_test" "$T/w6" "$T/c.db" 2>&1)
   check "embedded turn from C" 'grep -q "C ABI OK" <<<"$out"' "$out"
 else
-  echo "  (skipped: run bash scripts/build.sh)"
+  echo "  (skipped: no native liboi for this host)"
 fi
 
 # ---------------------------------------------------------------------------

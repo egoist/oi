@@ -204,7 +204,6 @@ fn write_session_json(
             }
         }
     }
-    store.release_events(evs)
     sb.push_str("\n]")
 }
 

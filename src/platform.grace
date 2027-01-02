@@ -66,10 +66,7 @@ fn find_windows_bash(env: Dict) -> str with fs.Read {
 }
 
 fn find_on_path(env: Dict, name: str) -> str with fs.Read {
-    let path_env = util.env_get(env, "PATH")
-    let found = find_in_path(path_env, name)
-    util.release(path_env)
-    found
+    find_in_path(util.env_get(env, "PATH"), name)
 }
 
 pub fn shell_path(env: Dict) -> str with fs.Read {
