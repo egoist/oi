@@ -106,7 +106,7 @@ pub fn resolve_session_store(mut st: store.Store, arg: str) -> str {
     if info.found { info.id } else { "" }
 }
 
-/// Resolves `arg` (session id or prefix), or returns the most recent session id.
+/// Resolves `arg` (session id, prefix or short id), or returns the most recent session id.
 pub fn resolve_session(mut k: kernel.Kernel, arg: str) -> str {
     resolve_session_store(mut k.store, arg)
 }

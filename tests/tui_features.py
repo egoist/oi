@@ -3,7 +3,7 @@
 popup's diff and "always" rule, kernel commands in the / menu, the @ file
 picker, an image attached by pasting its path, and the status (OSC 7501) and
 resume (OSC 7577) reports the terminal receives."""
-import base64, codecs, fcntl, hashlib, os, pty, re, select, struct, sys, termios, time, unicodedata
+import base64, codecs, fcntl, hashlib, os, pty, re, select, struct, subprocess, sys, termios, time, unicodedata
 
 W, H = 110, 40
 oi, png = sys.argv[1], sys.argv[2]
@@ -116,3 +116,10 @@ assert cmds[-1][-2] == "-s" and cmds[-1][-1].startswith("s_"), cmds
 assert b64(fields(resumes[-2])["cwd"]) == os.getcwd(), resumes
 assert "clear=1" in resumes[-1], resumes
 print("resume-reported")
+
+sid = cmds[-1][-1]
+hint = re.search(rb"resume with: oi -s ([0-9a-f]+)", raw)
+assert hint and hint[1].decode() == sid[-8:], raw[-200:]
+resumed = subprocess.run([oi, "-s", hint[1].decode()], input="/exit\n", text=True, capture_output=True, timeout=10)
+assert resumed.returncode == 0 and "resumed " + sid in resumed.stderr, resumed.stderr
+print("resume-hint-ok")

@@ -99,6 +99,7 @@ pub struct Store {
     pub tx_head: str,
 }
 
+pub const SHORT_ID_LEN: i64 = 8
 const SESSION_COLS: str = "SELECT id, created_ns, head, cwd, title, (SELECT COUNT(*) FROM events WHERE session_id = sessions.id), parent_session, spawn_event, agent FROM sessions"
 const SESSION_META_COLS: str = "SELECT id, created_ns, head, cwd, title, 0, parent_session, spawn_event, agent FROM sessions"
 const EVENT_COLS: str = "id, parent_id, session_id, ts_ns, kind, plugin_id, tokens_in, tokens_out, tainted, payload"
@@ -463,30 +464,36 @@ impl Store {
         sid
     }
 
+    /// Keep exact and prefix lookups first. The TUI's short id is the random
+    /// suffix, which is safe to resume only when it identifies one session.
+    fn session_rows(mut self, cols: str, id: str) -> SqliteRows {
+        var exact = self.db.prepare(cols + " WHERE id = ?")
+        let _ = exact.arg_str(id)
+        let found = exact.query()
+        if found.len() > 0 { return found }
+
+        var prefix = self.db.prepare(cols + " WHERE id LIKE ? ORDER BY id DESC LIMIT 1")
+        let _ = prefix.arg_str(id + "%")
+        let rows = prefix.query()
+        if rows.len() > 0 || str.len(id) != SHORT_ID_LEN { return rows }
+
+        var suffix = self.db.prepare(cols + " WHERE substr(id, ?) = ? LIMIT 2")
+        let _ = suffix.arg_i64(-SHORT_ID_LEN).arg_str(id)
+        suffix.query()
+    }
+
     pub fn get_session(mut self, id: str) -> SessionInfo {
         if str.len(id) == 0 { return empty_session() }
-        var st1 = self.db.prepare(SESSION_COLS + " WHERE id = ?")
-        let _ = st1.arg_str(id)
-        let r1 = st1.query()
-        if r1.len() > 0 { return read_session_row(r1, 0) }
-        var st2 = self.db.prepare(SESSION_COLS + " WHERE id LIKE ? ORDER BY id DESC LIMIT 1")
-        let _ = st2.arg_str(id + "%")
-        let r2 = st2.query()
-        if r2.len() > 0 { return read_session_row(r2, 0) }
+        let rows = self.session_rows(SESSION_COLS, id)
+        if rows.len() == 1 { return read_session_row(rows, 0) }
         empty_session()
     }
 
     /// Fast session lookup omitting the correlated `COUNT(*)` subquery on `events`.
     pub fn get_session_meta(mut self, id: str) -> SessionInfo {
         if str.len(id) == 0 { return empty_session() }
-        var st1 = self.db.prepare(SESSION_META_COLS + " WHERE id = ?")
-        let _ = st1.arg_str(id)
-        let r1 = st1.query()
-        if r1.len() > 0 { return read_session_row(r1, 0) }
-        var st2 = self.db.prepare(SESSION_META_COLS + " WHERE id LIKE ? ORDER BY id DESC LIMIT 1")
-        let _ = st2.arg_str(id + "%")
-        let r2 = st2.query()
-        if r2.len() > 0 { return read_session_row(r2, 0) }
+        let rows = self.session_rows(SESSION_META_COLS, id)
+        if rows.len() == 1 { return read_session_row(rows, 0) }
         empty_session()
     }
 
@@ -507,14 +514,8 @@ impl Store {
 
     pub fn get_session_head(mut self, id: str) -> SessionHead {
         if str.len(id) == 0 { return SessionHead { found: false, id: "", head: "" } }
-        var st1 = self.db.prepare("SELECT id, head FROM sessions WHERE id = ?")
-        let _ = st1.arg_str(id)
-        let r1 = st1.query()
-        if r1.len() > 0 { return SessionHead { found: true, id: r1.str(0, 0), head: r1.str(0, 1) } }
-        var st2 = self.db.prepare("SELECT id, head FROM sessions WHERE id LIKE ? ORDER BY id DESC LIMIT 1")
-        let _ = st2.arg_str(id + "%")
-        let r2 = st2.query()
-        if r2.len() > 0 { return SessionHead { found: true, id: r2.str(0, 0), head: r2.str(0, 1) } }
+        let rows = self.session_rows("SELECT id, head FROM sessions", id)
+        if rows.len() == 1 { return SessionHead { found: true, id: rows.str(0, 0), head: rows.str(0, 1) } }
         SessionHead { found: false, id: "", head: "" }
     }
 
@@ -1053,6 +1054,26 @@ impl Store {
         if ok && self.is_disk { self.wrote_disk = true }
         ok
     }
+}
+
+test "sessions resolve by full id, prefix or unique eight-character suffix" {
+    var s = open(":memory:")
+    assert(s.ok)
+    defer { s.close() }
+    let sid = s.create_session("/w", "s_1111111111111111abcd1234", "", "", "", "", "")
+    let ev = s.append(sid, "user", "{}", "", 0, 0, false)
+    let info = s.get_session("abcd1234")
+    assert(str.eq(info.id, sid) && info.n_events == 1)
+    assert(str.eq(s.get_session_meta("abcd1234").id, sid))
+    assert(str.eq(s.get_session_head("abcd1234").head, ev.id))
+    assert(!s.get_session("abcd1235").found)
+
+    let other = s.create_session("/w", "s_2222222222222222abcd1234", "", "", "", "", "")
+    assert(!s.get_session("abcd1234").found)
+    assert(!s.get_session_meta("abcd1234").found)
+    assert(!s.get_session_head("abcd1234").found)
+    assert(str.eq(s.get_session(sid).id, sid))
+    assert(str.eq(s.get_session("s_222222").id, other))
 }
 
 test "store append path rewind fork and mcp catalog" {

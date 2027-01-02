@@ -35,6 +35,7 @@ The default model is `anthropic/claude-opus-5-5`. Switch with `/model` or `-m pr
 ```sh
 oi                              # interactive terminal UI
 oi -c                           # continue the latest session in this directory
+oi -s abcd1234                  # resume using the short ID printed on exit or the full ID
 oi --no-save                    # ephemeral session (in-memory only, nothing saved to disk)
 oi -p "fix the failing test"    # one-shot: answer on stdout, activity on stderr
 oi --prompt-file prompt.txt     # one-shot: read the prompt from a file (or - for stdin)

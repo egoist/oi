@@ -1753,6 +1753,7 @@ check "UI: approvals show the diff and the rule always saves" 'grep -q "^approva
 check "UI: exits cleanly" 'grep -q "^exit 0" <<<"$out"' "$out"
 check "UI: reports working, blocked and done to the terminal (OSC 7501)" 'grep -q "^status-reported" <<<"$out"' "$out"
 check "UI: reports the session to resume, then clears it on quit (OSC 7577)" 'grep -q "^resume-reported" <<<"$out"' "$out"
+check "UI: the printed oi -s command resumes the same session" 'grep -q "^resume-hint-ok" <<<"$out"' "$out"
 mock t2 <<'EOF'
 {"tool":"bash","input":{"command":"echo resume-token=[$OSC7577_TOKEN]"}}
 {"text":"ok"}

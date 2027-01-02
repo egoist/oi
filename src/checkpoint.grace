@@ -387,8 +387,8 @@ fn import_one(mut st: store.Store, doc: JsonDoc, sidx: i64, evs_idx: i64, cwd: s
 
 pub fn short_id(id: str) -> str {
     let n = str.len(id)
-    if n <= 8 { return util.str_clone(id) }
-    str.slice(id, n - 8, n)
+    if n <= store.SHORT_ID_LEN { return util.str_clone(id) }
+    str.slice(id, n - store.SHORT_ID_LEN, n)
 }
 
 pub fn event_summary(ev: store.Event, max_len: i64) -> str {

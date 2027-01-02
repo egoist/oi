@@ -2708,7 +2708,9 @@ pub fn run(mut k: kernel.Kernel, mut s: repl.Session, opts: Options) -> i64 with
         if k.cfg.no_save {
             eprintln("\x1b[2mephemeral session (not saved)\x1b[0m")
         } else {
-            eprintln("\x1b[2msession " + s.sid + " \u{00b7} resume with: oi -s " + checkpoint.short_id(s.sid) + "\x1b[0m")
+            let short = checkpoint.short_id(s.sid)
+            let resume_id = if str.eq(k.store.get_session_head(short).id, s.sid) { short } else { s.sid }
+            eprintln("\x1b[2msession " + s.sid + " \u{00b7} resume with: oi -s " + resume_id + "\x1b[0m")
         }
     }
     0
