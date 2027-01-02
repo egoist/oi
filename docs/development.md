@@ -36,6 +36,8 @@ A mock script line with `"agent": "<profile>"` answers that sub-agent, and `"del
 
 ## Releases
 
+Update `version` in `package.grace` and commit it before releasing. The website reads this version at build time. After publishing the release, run `bun run deploy` to update `oi.egoist.dev`.
+
 Releases are cross-compiled for all 5 platforms (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `windows-arm64`) and published locally from one host with `scripts/release.sh` (requires `gh auth login`, `bun`, `grace`, and `zig` for cross-compiling vendored `quickjs-ng`):
 
 ```sh

@@ -22,7 +22,7 @@ function Home() {
         <p class="meta">
           <span>{site.version}</span>
           <span>Linux / macOS / Windows</span>
-          <span>2.8 MiB</span>
+          <span>≈ 4 MiB</span>
         </p>
       </section>
     </main>
